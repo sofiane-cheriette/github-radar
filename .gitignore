@@ -1,0 +1,11 @@
+﻿/target/
+/.venv/
+__pycache__/
+*.py[cod]
+*.bak
+/data/inbox.jsonl
+/data/repos/
+/data/quarantine/
+.env
+.env.*
+!.env.example

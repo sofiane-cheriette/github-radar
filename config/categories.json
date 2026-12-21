@@ -1,0 +1,120 @@
+{
+  "default_folder": "misc",
+  "categories": [
+    {
+      "id": "ai-tools",
+      "label": "Outils IA / LLM",
+      "keywords": [
+        "llm",
+        "ai",
+        "gpt",
+        "openai",
+        "claude",
+        "agent",
+        "mcp",
+        "rag",
+        "prompt",
+        "inference",
+        "anthropic",
+        "gemini",
+        "embedding",
+        "assistant"
+      ]
+    },
+    {
+      "id": "cli-tools",
+      "label": "Outils en ligne de commande",
+      "keywords": [
+        "cli",
+        "terminal",
+        "tui",
+        "shell",
+        "command line",
+        "command-line"
+      ]
+    },
+    {
+      "id": "devtools",
+      "label": "Outils de développement",
+      "keywords": [
+        "linter",
+        "formatter",
+        "debugger",
+        "compiler",
+        "sdk",
+        "ide",
+        "vscode",
+        "git",
+        "codegen",
+        "test runner"
+      ]
+    },
+    {
+      "id": "web",
+      "label": "Web / Frontend / Backend",
+      "keywords": [
+        "web",
+        "frontend",
+        "backend",
+        "react",
+        "next.js",
+        "http",
+        "api",
+        "server",
+        "browser",
+        "css",
+        "tailwind"
+      ]
+    },
+    {
+      "id": "data",
+      "label": "Données / analyse / ML",
+      "keywords": [
+        "data",
+        "dataset",
+        "sql",
+        "database",
+        "analytics",
+        "machine learning",
+        "pipeline",
+        "etl",
+        "scraping"
+      ]
+    },
+    {
+      "id": "infra",
+      "label": "Infrastructure / DevOps / sécurité",
+      "keywords": [
+        "docker",
+        "kubernetes",
+        "deploy",
+        "devops",
+        "security",
+        "proxy",
+        "gateway",
+        "network",
+        "vps",
+        "observability",
+        "self-hosted"
+      ]
+    },
+    {
+      "id": "docs",
+      "label": "Documentation / contenu",
+      "keywords": [
+        "docs",
+        "documentation",
+        "markdown",
+        "wiki",
+        "note",
+        "pdf",
+        "writing"
+      ]
+    },
+    {
+      "id": "misc",
+      "label": "Divers (repli)",
+      "keywords": []
+    }
+  ]
+}
