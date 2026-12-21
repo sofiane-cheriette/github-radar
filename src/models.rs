@@ -155,6 +155,19 @@ pub struct InboxItem {
     pub folder: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Nom canonique `owner/repo` renvoyé par l'API GitHub (après redirection/renommage).
+    #[serde(default)]
+    pub canonical_full_name: Option<String>,
+}
+
+impl InboxItem {
+    /// Clé de dédoublonnage : `full_name` canonique s'il est connu, sinon `owner/repo`.
+    pub fn dedup_key(&self) -> String {
+        match &self.canonical_full_name {
+            Some(full) if !full.trim().is_empty() => full.trim().to_lowercase(),
+            _ => format!("{}/{}", self.owner, self.repo).to_lowercase(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -187,6 +200,35 @@ pub struct RepoMeta {
 // Analyse structurée
 // ---------------------------------------------------------------------------
 
+/// Origine réelle de l'analyse, posée par github-radar (jamais par le modèle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisSource {
+    /// Analyse factice déterministe (`--mock`).
+    Mock,
+    /// Réponse d'une commande externe (`OMNIRADAR_LLM_CMD`, wrapper ou script de test).
+    CliWrapper,
+    /// Réponse d'une API compatible OpenAI.
+    LlmApi,
+}
+
+impl Default for AnalysisSource {
+    /// Fichiers V1 sans champ `analysis_source` : traités comme issus d'une API.
+    fn default() -> Self {
+        AnalysisSource::LlmApi
+    }
+}
+
+impl AnalysisSource {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AnalysisSource::Mock => "mock",
+            AnalysisSource::CliWrapper => "cli_wrapper",
+            AnalysisSource::LlmApi => "llm_api",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Analysis {
     pub repo_name: String,
@@ -207,6 +249,9 @@ pub struct Analysis {
     pub missing_info: Vec<String>,
     #[serde(default)]
     pub security_flags: Vec<String>,
+    /// Renseigné par le pipeline après validation (`mock`, `cli_wrapper`, `llm_api`).
+    #[serde(default)]
+    pub analysis_source: AnalysisSource,
 }
 
 /// Valide l'analyse et normalise le dossier cible.
@@ -313,8 +358,11 @@ impl Analysis {
             meta.html_url
         ));
         md.push_str(&format!(
-            "**Dossier :** `{}` · **Confiance :** {}/100 · **Coût d'intégration :** {}\n\n",
-            self.folder, self.confidence_score, self.integration_cost
+            "**Dossier :** `{}` · **Confiance :** {}/100 · **Coût d'intégration :** {} · **Source :** `{}`\n\n",
+            self.folder,
+            self.confidence_score,
+            self.integration_cost,
+            self.analysis_source.label()
         ));
         md.push_str("**Tags :** ");
         let tags: Vec<String> = self.tags.iter().map(|t| format!("`{t}`")).collect();
@@ -418,4 +466,205 @@ fn push_bullets(md: &mut String, items: &[String]) {
 
 fn escape_table_cell(value: &str) -> String {
     value.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> CategoriesConfig {
+        CategoriesConfig {
+            default_folder: "misc".to_string(),
+            categories: vec![
+                Category {
+                    id: "ai-tools".to_string(),
+                    label: "Outils IA".to_string(),
+                    keywords: vec!["llm".to_string()],
+                },
+                Category {
+                    id: "cli-tools".to_string(),
+                    label: "Outils CLI".to_string(),
+                    keywords: vec!["cli".to_string()],
+                },
+                Category {
+                    id: "misc".to_string(),
+                    label: "Divers".to_string(),
+                    keywords: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    fn valid_analysis() -> Analysis {
+        Analysis {
+            repo_name: "owner/repo".to_string(),
+            folder: "ai-tools".to_string(),
+            tags: vec!["llm".to_string()],
+            summary: "Résumé valide.".to_string(),
+            what_it_does: vec!["Fait une chose.".to_string()],
+            use_cases: vec!["Cas d'usage.".to_string()],
+            limits_and_risks: vec!["Limite.".to_string()],
+            integration_ideas: vec!["Idée.".to_string()],
+            confidence_score: 70,
+            integration_cost: "faible".to_string(),
+            missing_info: Vec::new(),
+            security_flags: Vec::new(),
+            analysis_source: AnalysisSource::Mock,
+        }
+    }
+
+    #[test]
+    fn confidence_score_bounds_are_inclusive() {
+        let cfg = cfg();
+        for score in [0, 1, 50, 99, 100] {
+            let mut a = valid_analysis();
+            a.confidence_score = score;
+            let out = validate_and_normalize(a, &cfg).expect("score dans 0..=100 accepté");
+            assert_eq!(out.confidence_score, score);
+        }
+    }
+
+    #[test]
+    fn confidence_score_out_of_range_is_rejected() {
+        let cfg = cfg();
+        for score in [-1, -100, 101, 1000] {
+            let mut a = valid_analysis();
+            a.confidence_score = score;
+            let err = validate_and_normalize(a, &cfg).expect_err("score hors bornes refusé");
+            assert!(err.contains("confidence_score"), "message inattendu : {err}");
+        }
+    }
+
+    #[test]
+    fn integration_cost_is_normalized() {
+        assert_eq!(normalize_cost("faible").as_deref(), Some("faible"));
+        assert_eq!(normalize_cost(" Low ").as_deref(), Some("faible"));
+        assert_eq!(normalize_cost("moyen").as_deref(), Some("moyen"));
+        assert_eq!(normalize_cost("Moyenne").as_deref(), Some("moyen"));
+        assert_eq!(normalize_cost("MEDIUM").as_deref(), Some("moyen"));
+        assert_eq!(normalize_cost("élevé").as_deref(), Some("eleve"));
+        assert_eq!(normalize_cost("Élevée").as_deref(), Some("eleve"));
+        assert_eq!(normalize_cost("high").as_deref(), Some("eleve"));
+        assert_eq!(normalize_cost("eleve").as_deref(), Some("eleve"));
+        assert_eq!(normalize_cost("gratuit"), None);
+        assert_eq!(normalize_cost(""), None);
+    }
+
+    #[test]
+    fn invalid_integration_cost_triggers_retry() {
+        let cfg = cfg();
+        let mut a = valid_analysis();
+        a.integration_cost = "gratuit".to_string();
+        let err = validate_and_normalize(a, &cfg).expect_err("coût invalide refusé");
+        assert!(err.contains("integration_cost"), "message inattendu : {err}");
+    }
+
+    #[test]
+    fn integration_cost_accepted_and_normalized() {
+        let cfg = cfg();
+        let mut a = valid_analysis();
+        a.integration_cost = "ÉLEVÉ".to_string();
+        let out = validate_and_normalize(a, &cfg).expect("coût valide accepté");
+        assert_eq!(out.integration_cost, "eleve");
+    }
+
+    #[test]
+    fn unknown_folder_falls_back_to_misc_with_trace() {
+        let cfg = cfg();
+        let mut a = valid_analysis();
+        a.folder = "inconnu".to_string();
+        let out = validate_and_normalize(a, &cfg).expect("repli accepté");
+        assert_eq!(out.folder, "misc");
+        assert!(out
+            .missing_info
+            .iter()
+            .any(|m| m.contains("inconnu") && m.contains("misc")));
+    }
+
+    #[test]
+    fn folder_is_lowercased_and_trimmed() {
+        let cfg = cfg();
+        let mut a = valid_analysis();
+        a.folder = "  CLI-Tools ".to_string();
+        let out = validate_and_normalize(a, &cfg).expect("catégorie connue acceptée");
+        assert_eq!(out.folder, "cli-tools");
+        assert!(out.missing_info.is_empty());
+    }
+
+    #[test]
+    fn tags_are_cleaned_lowercased_deduplicated_and_capped() {
+        let cfg = cfg();
+        let mut a = valid_analysis();
+        a.tags = vec![
+            " Rust ".to_string(),
+            "rust".to_string(),
+            "".to_string(),
+            "cli".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+            "e".to_string(),
+            "f".to_string(),
+            "g".to_string(),
+        ];
+        let out = validate_and_normalize(a, &cfg).expect("tags valides");
+        assert_eq!(out.tags.len(), 8);
+        assert_eq!(out.tags[0], "rust");
+        assert_eq!(out.tags[1], "cli");
+    }
+
+    #[test]
+    fn empty_required_fields_are_rejected() {
+        let cfg = cfg();
+        let mut a = valid_analysis();
+        a.repo_name = "   ".to_string();
+        a.summary = "".to_string();
+        a.tags = vec!["  ".to_string()];
+        let err = validate_and_normalize(a, &cfg).expect_err("champs requis vides refusés");
+        assert!(err.contains("repo_name"));
+        assert!(err.contains("summary"));
+        assert!(err.contains("tags"));
+    }
+
+    #[test]
+    fn analysis_source_serializes_as_snake_case() {
+        assert_eq!(serde_json::to_string(&AnalysisSource::Mock).unwrap(), "\"mock\"");
+        assert_eq!(
+            serde_json::to_string(&AnalysisSource::CliWrapper).unwrap(),
+            "\"cli_wrapper\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AnalysisSource::LlmApi).unwrap(),
+            "\"llm_api\""
+        );
+    }
+
+    #[test]
+    fn analysis_source_defaults_to_llm_api_for_v1_files() {
+        let raw = r#"{
+            "repo_name": "o/r", "folder": "misc", "tags": ["x"], "summary": "s",
+            "confidence_score": 40, "integration_cost": "faible"
+        }"#;
+        let a: Analysis = serde_json::from_str(raw).expect("JSON V1 lisible");
+        assert_eq!(a.analysis_source, AnalysisSource::LlmApi);
+    }
+
+    #[test]
+    fn inbox_dedup_key_prefers_canonical_full_name() {
+        let mut item = InboxItem {
+            url: "https://github.com/old/name".to_string(),
+            owner: "old".to_string(),
+            repo: "name".to_string(),
+            added_at: now_iso(),
+            status: QueueStatus::Pending,
+            updated_at: None,
+            folder: None,
+            error: None,
+            canonical_full_name: None,
+        };
+        assert_eq!(item.dedup_key(), "old/name");
+        item.canonical_full_name = Some("NewOwner/NewName".to_string());
+        assert_eq!(item.dedup_key(), "newowner/newname");
+    }
 }

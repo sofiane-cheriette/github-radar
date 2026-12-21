@@ -9,7 +9,8 @@
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)
 ![Edition](https://img.shields.io/badge/Cargo-ready-blue?logo=rust)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Tests](https://img.shields.io/badge/tests-29%20unitaires-brightgreen)
 
 </div>
 
@@ -18,20 +19,24 @@
 ## 📑 Sommaire
 
 - [Présentation](#-présentation)
+- [Nouveautés V2](#-nouveautés-v2)
 - [Fonctionnalités](#-fonctionnalités)
 - [Arborescence du projet](#-arborescence-du-projet)
 - [Prérequis](#-prérequis)
 - [Installation](#-installation)
 - [Démarrage rapide](#-démarrage-rapide)
 - [Commandes CLI](#-commandes-cli)
-- [Modes d'analyse](#-modes-danalyse)
+- [Modes d'analyse et `analysis_source`](#-modes-danalyse-et-analysis_source)
 - [Variables d'environnement](#-variables-denvironnement)
 - [Pipeline de traitement](#-pipeline-de-traitement)
 - [Artefacts générés](#-artefacts-générés)
+- [File d'attente et encodage UTF-8](#-file-dattente-et-encodage-utf-8)
+- [Dédoublonnage et noms canoniques](#-dédoublonnage-et-noms-canoniques)
 - [Sécurité](#-sécurité)
 - [Validation de l'analyse](#-validation-de-lanalyse)
+- [Tests](#-tests)
 - [Dépannage](#-dépannage)
-- [Limites de la V1](#-limites-de-la-v1)
+- [Limites](#-limites)
 - [Feuille de route](#-feuille-de-route)
 
 ---
@@ -45,9 +50,26 @@ Le README n'est jamais exécuté et reste traité comme une **donnée non fiable
 
 ```
 URL GitHub ──▶ inbox.jsonl ──▶ API GitHub ──▶ LLM (mock / OpenAI / CLI) ──▶ validation ──▶ fiche.md ──▶ fiche.pdf
+                                    │               │
+                                    │               └── source tracée : mock | cli_wrapper | llm_api
+                                    └── nom canonique full_name (redirections/renommages)
                                                 │
-                                                └── échec après 1 retry ──▶ data/quarantine/
+                                                └── échec après 1 retry ──▶ data/quarantine/ ──▶ radar retry
 ```
+
+---
+
+## 🆕 Nouveautés V2
+
+| Changement | Détail |
+|---|---|
+| **`radar retry --status <failed\|quarantined\|all>`** | Remet en attente les entrées en échec et/ou en quarantaine, sans éditer `inbox.jsonl` à la main. |
+| **`radar run --folder <name>`** | Force le dossier de sortie pour le run. Le nom doit exister dans `config/categories.json` ; sinon la commande s'arrête avec la liste des valeurs possibles. |
+| **Nom canonique `full_name`** | `fetch_meta` dérive `owner` / `repo` du `full_name` renvoyé par GitHub. Une URL redirigée (`diegosouzapw/OmniRoute` → `cheaper-inference/OmniRoute`) est détectée comme doublon d'une entrée déjà analysée et n'est pas réanalysée. |
+| **`analysis_source`** | Nouveau champ dans `analysis.json` et `fiche.md` : `mock`, `cli_wrapper` ou `llm_api`. Posé par le pipeline, jamais par le modèle. `scripts/md_to_pdf.py` affiche un bandeau distinct pour chaque source. |
+| **Encodage de `inbox.jsonl`** | Lecture tolérante : BOM UTF-8 retiré (en tête et en milieu de ligne), fichier hérité Windows-1252 / Latin-1 récupéré. Écriture UTF-8 sans BOM. Messages d'erreur nettoyés sur une ligne et plafonnés à 1 000 caractères. |
+| **Tests unitaires Rust** | 29 tests (`cargo test`) : URL, `full_name`, validation, score 0..100, coût, repli `misc`, source d'analyse, encodage de la file. |
+| **Version** | `0.2.0`. Les fichiers V1 restent lisibles (`analysis_source` absent ⇒ `llm_api` par défaut). |
 
 ---
 
@@ -57,13 +79,17 @@ URL GitHub ──▶ inbox.jsonl ──▶ API GitHub ──▶ LLM (mock / Open
 |---|---|---|
 | 📥 | **Capture** | Normalise l'URL (`owner/repo`), dédoublonne et ajoute l'entrée dans `data/inbox.jsonl`. |
 | 🔎 | **Lecture GitHub** | Métadonnées (langage, licence, étoiles, topics, dates…) + README brut. `GITHUB_TOKEN` optionnel. |
+| 🔁 | **Nom canonique** | Résout `full_name` via l'API (redirections incluses) et évite les doublons après renommage. |
 | 🛡️ | **Anti-injection** | README tronqué à 16 000 caractères, isolé entre délimiteurs, motifs suspects signalés dans `security_flags`. |
 | 🤖 | **Analyse IA** | Mode `--mock` déterministe, API compatible OpenAI, ou hook CLI/FreeBuff (`OMNIRADAR_LLM_CMD`). |
+| 🏷️ | **Source tracée** | `analysis_source` = `mock`, `cli_wrapper` ou `llm_api`, visible dans la fiche et le PDF. |
 | ✅ | **Validation stricte** | Champs requis, `confidence_score` 0–100, `integration_cost`, `folder` autorisé (repli `misc`). 1 retry, puis quarantaine. |
-| 📝 | **Fiche Markdown** | Source de vérité : résumé, cas d'usage, limites, pistes d'intégration, métadonnées. |
-| 📄 | **Export PDF** | Délègue à un outil externe configurable (`pandoc`, etc.). Un échec PDF n'arrête pas l'export. |
+| ♻️ | **Reprise** | `radar retry --status all` remet échecs et quarantaines en attente. |
+| 📁 | **Dossier forcé** | `radar run --folder <name>` range un run entier dans une catégorie choisie. |
+| 📝 | **Fiche Markdown** | Source de vérité : résumé, cas d'usage, limites, pistes d'intégration, métadonnées, source. |
+| 📄 | **Export PDF** | Délègue à un outil externe configurable (`scripts/md_to_pdf.py`, `pandoc`, etc.). Un échec PDF n'arrête pas l'export. |
 | 🧩 | **Match projets** | Squelette `match_projects.rs` en dry-run pour la V3. |
-| 🩺 | **Diagnostic** | `radar doctor` vérifie config, prompt, dossiers, file, variables et outil PDF. |
+| 🩺 | **Diagnostic** | `radar doctor` vérifie config, prompt, dossiers, file (par statut), variables et outil PDF. |
 
 ---
 
@@ -71,28 +97,34 @@ URL GitHub ──▶ inbox.jsonl ──▶ API GitHub ──▶ LLM (mock / Open
 
 ```text
 github-radar/
-├── Cargo.toml                    # Manifeste Cargo (dépendances et métadonnées)
+├── Cargo.toml                    # Manifeste Cargo (v0.2.0, dépendances, métadonnées)
 ├── Cargo.lock                    # Versions verrouillées des dépendances
-├── README.md                     # Documentation du projet
+├── README.md                     # Documentation du projet (V2)
+├── LICENSE                       # Licence MIT
+├── requirements-pdf.txt          # Dépendances Python de scripts/md_to_pdf.py
 ├── config/
 │   └── categories.json           # Catégories autorisées + mots-clés + dossier de repli
 ├── prompts/
 │   └── analyze_repo.txt          # Prompt d'analyse avec délimiteurs anti-injection
+├── scripts/
+│   ├── md_to_pdf.py              # Rendu HTML/CSS → PDF Playwright, bandeau analysis_source
+│   ├── fake_llm_valid.py         # Wrapper de test : réponse JSON valide (source cli_wrapper)
+│   └── fake_llm_quarantine.py    # Wrapper de test : réponse invalide (quarantaine)
 ├── src/
-│   ├── main.rs                   # Point d'entrée, commandes add / run / export / doctor
-│   ├── cli.rs                    # Définition Clap (options et sous-commandes)
-│   ├── models.rs                 # Structures, validation et rendu de la fiche Markdown
-│   ├── fetch_github.rs           # Normalisation d'URL, client GitHub, nettoyage du README
-│   ├── analyze_llm.rs            # Modes mock / OpenAI / CLI, parsing JSON, retry
+│   ├── main.rs                   # Point d'entrée, file (UTF-8), commandes add/run/retry/export/doctor
+│   ├── cli.rs                    # Définition Clap (options, sous-commandes, RetryStatus)
+│   ├── models.rs                 # Structures, AnalysisSource, validation, rendu Markdown, tests
+│   ├── fetch_github.rs           # URL, full_name canonique, client GitHub, nettoyage README, tests
+│   ├── analyze_llm.rs            # Modes mock / OpenAI / CLI, parsing JSON, retry, tests
 │   ├── render_pdf.rs             # Export PDF via outil externe configurable
 │   └── match_projects.rs         # Squelette V3 (dry-run)
 └── data/                         # Créé à l'exécution (non versionné)
-    ├── inbox.jsonl               # File d'attente (une entrée JSON par ligne)
+    ├── inbox.jsonl               # File d'attente UTF-8 sans BOM (une entrée JSON par ligne)
     ├── repos/
     │   └── <folder>/
     │       └── <owner__repo>/
-    │           ├── raw_meta.json # Métadonnées GitHub normalisées
-    │           ├── analysis.json # Analyse validée
+    │           ├── raw_meta.json # Métadonnées GitHub normalisées (nom canonique)
+    │           ├── analysis.json # Analyse validée + analysis_source
     │           ├── fiche.md      # Fiche Markdown (source de vérité)
     │           └── fiche.pdf     # Export PDF (généré par export --all)
     └── quarantine/
@@ -106,7 +138,8 @@ github-radar/
 - **Rust** stable (édition 2021) et **Cargo**
 - **Optionnel** : `GITHUB_TOKEN` pour passer le quota API GitHub à un niveau plus élevé
   (sans token : 60 requêtes/heure)
-- **Optionnel** : `pandoc` (ou tout outil via `RADAR_PDF_CMD`) pour l'export PDF
+- **Optionnel** : Python + `requirements-pdf.txt` (Playwright/Chromium) pour `scripts/md_to_pdf.py`,
+  ou `pandoc` via `RADAR_PDF_CMD`, pour l'export PDF
 - **Optionnel** : une clé API compatible OpenAI, ou une commande CLI (`OMNIRADAR_LLM_CMD`)
   pour l'analyse réelle. Sans rien de tout cela, `--mock` suffit pour tester le pipeline.
 
@@ -124,6 +157,14 @@ Le binaire se trouve dans `target/release/` (`github-radar` sous Linux/macOS, `g
 
 Pour l'utiliser sans `cargo run`, toutes les commandes ci-dessous fonctionnent avec `cargo run --`.
 
+Export PDF avec le script fourni :
+
+```bash
+python -m pip install -r requirements-pdf.txt
+python -m playwright install chromium
+RADAR_PDF_CMD='python scripts/md_to_pdf.py {input} {output}' cargo run -- export --all
+```
+
 ---
 
 ## ⚡ Démarrage rapide
@@ -132,29 +173,49 @@ Pour l'utiliser sans `cargo run`, toutes les commandes ci-dessous fonctionnent a
 # 1. Vérifier la configuration locale
 cargo run -- doctor
 
-# 2. Ajouter un dépôt à la file d'attente
+# 2. Ajouter des dépôts à la file d'attente
 cargo run -- add https://github.com/cheaper-inference/OmniRoute
+cargo run -- add https://github.com/rust-lang/rustlings
 
 # 3. Analyser hors ligne (mode déterministe, sans clé)
 cargo run -- run --mock --limit 3
 
-# 4. Générer les PDF (nécessite pandoc ou RADAR_PDF_CMD)
-cargo run -- export --all
+# 3 bis. Forcer une catégorie de sortie pour ce run
+cargo run -- run --mock --limit 1 --folder docs
+
+# 4. Reprendre les entrées en échec après correction
+cargo run -- retry --status failed
+cargo run -- run --limit 3
+
+# 5. Générer les PDF (RADAR_PDF_CMD requis)
+RADAR_PDF_CMD='python scripts/md_to_pdf.py {input} {output}' cargo run -- export --all
 ```
 
-Exemple de sortie de `run --mock` :
+Exemple de sortie de `run --folder docs` :
 
 ```text
 Mode d'analyse : mock (déterministe, hors ligne)
+Dossier forcé : docs
+Source enregistrée : mock
 Traitement de 1 entrée(s) en attente...
 
-→ cheaper-inference/OmniRoute
+→ diegosouzapw/OmniRoute
+  Nom canonique : cheaper-inference/OmniRoute (demandé : diegosouzapw/OmniRoute)
   [match_projects] dry-run (V3 à venir)
     repo   : cheaper-inference/OmniRoute
-    dossier: ai-tools (catégorie connue: true)
-  OK → dossier 'ai-tools' (fiche : data\repos\ai-tools\cheaper-inference__omniroute\fiche.md)
+    dossier: docs (catégorie connue: true)
+  OK → dossier 'docs' [source: mock] (fiche : data\repos\docs\cheaper-inference__omniroute\fiche.md)
 
-Résumé : 1 analysé(s), 0 en quarantaine, 0 en échec.
+Résumé : 1 analysé(s), 0 doublon(s) ignoré(s), 0 en quarantaine, 0 en échec.
+```
+
+Exemple de doublon après renommage :
+
+```text
+→ cheaper-inference/OmniRoute
+  DOUBLON → cheaper-inference/OmniRoute déjà analysé (entrée existante : cheaper-inference/OmniRoute). Pas de nouvelle analyse.
+
+Résumé : 0 analysé(s), 1 doublon(s) ignoré(s), 0 en quarantaine, 0 en échec.
 ```
 
 ---
@@ -175,16 +236,30 @@ Formats acceptés :
 | `git@github.com:owner/repo.git` | `owner/repo` |
 | `owner/repo` | `owner/repo` |
 
-- Un doublon `owner/repo` est refusé avec un message.
+- Un doublon est refusé : comparaison sur le `full_name` canonique s'il est connu, sinon sur `owner/repo` (insensible à la casse).
 - Une URL invalide (owner ou repo manquant, caractères interdits) renvoie une erreur claire.
 
-### `radar run --limit <n> [--mock]`
+### `radar run --limit <n> [--folder <name>] [--mock]`
 
 Traite au plus `n` entrées au statut `pending`, dans l'ordre de la file.
 
-Pour chaque entrée : métadonnées GitHub → README → troncature → nettoyage → analyse → validation → artefacts, ou quarantaine.
+Pour chaque entrée : métadonnées GitHub → résolution du nom canonique → contrôle de doublon → README → troncature → nettoyage → analyse → validation → artefacts, ou quarantaine.
 
-`--mock` est une option globale : `radar run --mock --limit 3` et `radar --mock run --limit 3` sont équivalents.
+- `--folder <name>` : force le dossier de sortie (doit exister dans `config/categories.json`). Si `name` est inconnu, la commande s'arrête (code 1) et affiche les valeurs possibles. Le remplacement est tracé dans `missing_info`.
+- `--mock` est une option globale : `radar run --mock --limit 3` et `radar --mock run --limit 3` sont équivalents.
+- Une entrée déjà analysée sous le même nom canonique est marquée `done` avec le dossier de l'entrée existante, sans nouvelle analyse.
+
+### `radar retry --status <failed|quarantined|all>`
+
+Remet en attente les entrées du statut demandé :
+
+| Valeur | Entrées sélectionnées |
+|---|---|
+| `failed` | Erreur réseau, HTTP, accès |
+| `quarantined` | JSON invalide après 2 tentatives |
+| `all` | `failed` + `quarantined` |
+
+Pour chaque entrée : `status` → `pending`, `error` → `null`, `folder` → `null`, `updated_at` mis à jour. Le nom canonique déjà connu est conservé. La commande affiche le nombre d'entrées remises en attente.
 
 ### `radar export --all`
 
@@ -207,7 +282,8 @@ github-radar doctor
 [OK]   dossier data accessible en écriture
 [OK]   dossier data/repos accessible en écriture
 [OK]   dossier data/quarantine accessible en écriture
-[INFO] data/inbox.jsonl : 0 entrée(s), 0 en attente
+[INFO] data/inbox.jsonl : 3 entrée(s), 0 en attente, 2 analysée(s), 0 en échec, 1 en quarantaine
+[INFO] reprise possible : radar retry --status failed | quarantined | all
 [INFO] GITHUB_TOKEN non défini (quota API GitHub limité, 60 req/h non authentifiées)
 [INFO] aucun LLM configuré : utilise --mock, ou définis OPENAI_API_KEY, ou OMNIRADAR_LLM_CMD
 [INFO] outil PDF non détecté (pandoc {input} -o {output}) — export PDF indisponible, Markdown OK (définis RADAR_PDF_CMD)
@@ -215,22 +291,34 @@ github-radar doctor
 Aucun problème bloquant détecté.
 ```
 
+Le `doctor` tolère un `inbox.jsonl` avec BOM ou hérité Windows-1252 sans erreur.
+
 ---
 
-## 🤖 Modes d'analyse
+## 🤖 Modes d'analyse et `analysis_source`
 
 Priorité : `--mock` > `OMNIRADAR_LLM_CMD` > OpenAI.
 
-| Mode | Activation | Comportement |
-|---|---|---|
-| **Mock** | `--mock` | Déterministe, hors ligne, sans clé. Sélectionne la catégorie par mots-clés ; `summary`, `use_cases`, `integration_ideas` sont factices et marqués `[MOCK]`. |
-| **OpenAI** | `OPENAI_API_KEY` (+ `OPENAI_BASE_URL`, `OPENAI_MODEL`) | Appel `POST {base}/chat/completions`, `temperature: 0`, réponse JSON validée. Défauts : `https://api.openai.com/v1`, `gpt-4o-mini`. |
-| **CLI / FreeBuff** | `OMNIRADAR_LLM_CMD` | Lance la commande, écrit le prompt complet sur son `stdin`, lit le JSON sur son `stdout`. |
+| Mode | Activation | `analysis_source` | Comportement |
+|---|---|---|---|
+| **Mock** | `--mock` | `mock` | Déterministe, hors ligne, sans clé. Sélectionne la catégorie par mots-clés ; `summary`, `use_cases`, `integration_ideas` sont factices et marqués `[MOCK]`. |
+| **CLI / FreeBuff** | `OMNIRADAR_LLM_CMD` | `cli_wrapper` | Lance la commande, écrit le prompt complet sur son `stdin`, lit le JSON sur son `stdout`. Inclut les scripts de test (`fake_llm_*.py`) : ils sont tracés `cli_wrapper`, pas « LLM ». |
+| **OpenAI** | `OPENAI_API_KEY` (+ `OPENAI_BASE_URL`, `OPENAI_MODEL`) | `llm_api` | Appel `POST {base}/chat/completions`, `temperature: 0`, réponse JSON validée. Défauts : `https://api.openai.com/v1`, `gpt-4o-mini`. |
+
+- `analysis_source` est écrit dans `analysis.json` par le pipeline, après validation. Une valeur fournie par le modèle est écrasée.
+- `fiche.md` affiche `**Source :** \`<source>\`` sur la ligne Dossier / Confiance / Coût.
+- `scripts/md_to_pdf.py` affiche un bandeau et la source dans l'en-tête :
+  - `mock` → bandeau orange « ANALYSE MOCK / NON VÉRIFIÉE (mock) » ;
+  - `cli_wrapper` → bandeau orange « ANALYSE CLI WRAPPER (cli_wrapper) » (commande externe, wrapper ou script de test) ;
+  - `llm_api` → bandeau bleu « ANALYSE LLM API (llm_api) » ;
+  - fichier V1 sans champ → bandeau orange « ORIGINE DE L'ANALYSE NON RENSEIGNÉE (fichier V1) ».
+- Le disque de quarantaine enregistre aussi `analysis_source`.
 
 Exemple de hook CLI :
 
 ```bash
 OMNIRADAR_LLM_CMD='mon-llm --json-mode' cargo run -- run --limit 1
+OMNIRADAR_LLM_CMD='python scripts/fake_llm_valid.py' cargo run -- run --limit 1
 ```
 
 ---
@@ -243,16 +331,16 @@ OMNIRADAR_LLM_CMD='mon-llm --json-mode' cargo run -- run --limit 1
 | `OPENAI_API_KEY` | Non | Active le mode API compatible OpenAI. |
 | `OPENAI_BASE_URL` | Non | Base de l'API (défaut `https://api.openai.com/v1`). |
 | `OPENAI_MODEL` | Non | Modèle (défaut `gpt-4o-mini`). |
-| `OMNIRADAR_LLM_CMD` | Non | Commande externe lisant le prompt sur `stdin` et écrivant le JSON sur `stdout`. |
+| `OMNIRADAR_LLM_CMD` | Non | Commande externe lisant le prompt sur `stdin` et écrivant le JSON sur `stdout` (source `cli_wrapper`). |
 | `RADAR_PDF_CMD` | Non | Modèle de commande PDF avec `{input}` et `{output}`. Défaut : `pandoc {input} -o {output}`. |
 
 Exemples de `RADAR_PDF_CMD` :
 
 ```bash
-# Linux / macOS
-RADAR_PDF_CMD='pandoc {input} -o {output}' cargo run -- export --all
-# Windows (cmd)
-set RADAR_PDF_CMD=pandoc {input} -o {output}
+# Linux / macOS — script fourni
+RADAR_PDF_CMD='python scripts/md_to_pdf.py {input} {output}' cargo run -- export --all
+# Windows (cmd) — utiliser des antislashs pour le chemin de l'interpréteur
+set RADAR_PDF_CMD=.venv\Scripts\python.exe scripts/md_to_pdf.py {input} {output}
 ```
 
 ---
@@ -266,25 +354,26 @@ radar add <url>
 data/inbox.jsonl  (status = "pending")
    │
    ▼
-radar run --limit N
+radar run --limit N [--folder F]
    │
-   ├─▶ GET api.github.com/repos/{owner}/{repo}           → raw_meta.json
-   ├─▶ GET api.github.com/repos/{owner}/{repo}/readme    → README brut (404 = vide)
+   ├─▶ GET api.github.com/repos/{owner}/{repo}           → full_name canonique + raw_meta.json
+   ├─▶ doublon ? une entrée `done` porte déjà ce nom canonique ─▶ entrée marquée `done`, pas de réanalyse
+   ├─▶ GET api.github.com/repos/{canonical}/readme       → README brut (404 = vide)
    ├─▶ troncature à 16 000 caractères Unicode
    ├─▶ nettoyage : délimiteurs neutralisés + détection d'injection
    ├─▶ prompt rendu (prompts/analyze_repo.txt)
    ├─▶ appel modèle : tentative 1
    │      └─ JSON invalide / champ manquant / score hors bornes
    │            └─▶ tentative 2 avec message de correction
-   │                    └─ nouvel échec ─▶ data/quarantine/<owner>__<repo>__<ts>.json
-   └─▶ succès ─▶ data/repos/<folder>/<owner__repo>/
+   │                    └─ nouvel échec ─▶ data/quarantine/<owner>__<repo>__<ts>.json (status = quarantined)
+   └─▶ succès ─▶ analysis_source posé ─▶ [--folder F] ─▶ data/repos/<folder>/<owner__repo>/
                     ├── raw_meta.json
                     ├── analysis.json
                     └── fiche.md
 ```
 
 Statuts dans `inbox.jsonl` : `pending`, `done`, `quarantined`, `failed`.
-Une erreur réseau (HTTP, timeout) marque l'entrée `failed` ; elle peut être rejouée en remettant `"status":"pending"` dans le fichier.
+Une erreur réseau (HTTP, timeout) marque l'entrée `failed`. Utilise `radar retry --status failed` (ou `all`) pour la remettre en attente.
 
 ---
 
@@ -292,12 +381,31 @@ Une erreur réseau (HTTP, timeout) marque l'entrée `failed` ; elle peut être r
 
 | Fichier | Contenu |
 |---|---|
-| `data/inbox.jsonl` | Une ligne JSON par dépôt : `url`, `owner`, `repo`, `added_at`, `status`, `updated_at`, `folder`, `error`. |
-| `raw_meta.json` | Métadonnées GitHub normalisées (`RepoMeta`). |
-| `analysis.json` | Analyse validée (`Analysis`) : `repo_name`, `folder`, `tags`, `summary`, `what_it_does`, `use_cases`, `limits_and_risks`, `integration_ideas`, `confidence_score`, `integration_cost`, `missing_info`, `security_flags`. |
-| `fiche.md` | Fiche Markdown : En bref, Ce que ça fait, Cas d'usage, Limites & risques, Pistes d'intégration, Métadonnées, Informations manquantes. |
+| `data/inbox.jsonl` | Une ligne JSON par dépôt : `url`, `owner`, `repo`, `added_at`, `status`, `updated_at`, `folder`, `error`, `canonical_full_name`. |
+| `raw_meta.json` | Métadonnées GitHub normalisées (`RepoMeta`), avec le nom canonique. |
+| `analysis.json` | Analyse validée (`Analysis`) : `repo_name`, `folder`, `tags`, `summary`, `what_it_does`, `use_cases`, `limits_and_risks`, `integration_ideas`, `confidence_score`, `integration_cost`, `missing_info`, `security_flags`, `analysis_source`. |
+| `fiche.md` | Fiche Markdown : En bref, Ce que ça fait, Cas d'usage, Limites & risques, Pistes d'intégration, Métadonnées, Informations manquantes, Source. |
 | `fiche.pdf` | Sortie de l'outil PDF externe. |
-| `data/quarantine/<owner>__<repo>__<timestamp>.json` | Erreur de validation, sorties brutes du modèle, signaux de sécurité, métadonnées, extrait du README (4 000 caractères). |
+| `data/quarantine/<owner>__<repo>__<timestamp>.json` | Erreur de validation, `analysis_source`, sorties brutes du modèle, signaux de sécurité, métadonnées, extrait du README (4 000 caractères). |
+
+---
+
+## 📥 File d'attente et encodage UTF-8
+
+`data/inbox.jsonl` peut être abîmé par un éditeur Windows (BOM, réencodage CP1252). La V2 durcit les deux côtés :
+
+- **Lecture** : le BOM UTF-8 (`EF BB BF`) est retiré en tête de fichier et en tête de ligne. Si le contenu n'est pas de l'UTF-8 valide, chaque octet est relu en Windows-1252 / Latin-1 (`é` 0xE9 → `é`), ce qui récupère les accents des fichiers hérités.
+- **Écriture** : toujours en UTF-8 sans BOM, une ligne JSON par entrée, via un fichier `.tmp` puis remplacement.
+- **Messages d'erreur** : les retours à la ligne et caractères de contrôle sont remplacés par un espace ; le message est plafonné à 1 000 caractères (`[...]` en cas de troncature) avant d'être stocké dans `error`.
+
+---
+
+## 🔁 Dédoublonnage et noms canoniques
+
+- `fetch_meta` lit `full_name` dans la réponse de l'API GitHub (qui suit les redirections) et en dérive `owner` / `repo`. Le reste du pipeline (README, artefacts, quarantaine) utilise ce nom canonique.
+- `cmd_add` refuse un doublon sur `canonical_full_name` (s'il est connu) ou sur `owner/repo`, sans tenir compte de la casse.
+- `cmd_run` compare le nom canonique aux entrées `done`. En cas de correspondance, l'entrée est marquée `done`, son `owner` / `repo` / `url` sont alignés sur le nom canonique, et aucune analyse n'est relancée.
+- Une redirection est signalée : `Nom canonique : cheaper-inference/OmniRoute (demandé : diegosouzapw/OmniRoute)`.
 
 ---
 
@@ -330,8 +438,26 @@ Le README et les métadonnées viennent d'une source externe. GitHub Radar les t
 | `integration_cost` ∈ `faible`, `moyen`, `eleve` (accents et `low/medium/high` normalisés) | Erreur → retry |
 | `folder` ∈ `config/categories.json` | Repli sur `misc` + note dans `missing_info` |
 | Listes (`what_it_does`, etc.) | Nettoyées (espaces, doublons, chaînes vides) |
+| `analysis_source` | Posé par le pipeline après validation (`mock`, `cli_wrapper`, `llm_api`) |
 
 Après 2 tentatives invalides, l'entrée passe en `quarantined`.
+
+---
+
+## 🧪 Tests
+
+```bash
+cargo test
+```
+
+29 tests unitaires, répartis dans les modules :
+
+| Module | Couverture |
+|---|---|
+| `fetch_github.rs` | URLs GitHub valides (HTTPS, SSH, `.git`, sous-chemins, query), URLs invalides, `split_full_name`, `full_name` canonique après redirection, repli si `full_name` absent, troncature UTF-8, détection d'injection et neutralisation des délimiteurs. |
+| `models.rs` | Bornes incluses 0 et 100 de `confidence_score`, rejet de -1 / 101, normalisation de `integration_cost` (`Low`, `Moyenne`, `ÉLEVÉ`, `high`…), rejet d'un coût invalide, repli `misc` avec trace, casse du dossier, tags nettoyés et plafonnés, champs requis vides, sérialisation de `analysis_source`, lecture d'un fichier V1. |
+| `analyze_llm.rs` | Correspondance mode → `analysis_source`, extraction du JSON (clôtures Markdown, texte autour), rejet d'un score hors bornes. |
+| `main.rs` | Décodage de la file avec BOM, récupération Windows-1252, UTF-8 sans BOM, nettoyage des messages d'erreur, roundtrip JSONL avec accents, mise à jour du nom canonique. |
 
 ---
 
@@ -342,21 +468,24 @@ Après 2 tentatives invalides, l'entrée passe en `quarantined`.
 | `outil PDF non détecté` dans `doctor` | `pandoc` absent du `PATH` | Installer pandoc ou définir `RADAR_PDF_CMD`. |
 | `PDF ÉCHEC ... code 1` | Outil PDF absent ou erreur de conversion | Vérifier la commande avec `RADAR_PDF_CMD`. Le Markdown reste valide. |
 | `aucun mode d'analyse configuré` | Ni `--mock`, ni `OPENAI_API_KEY`, ni `OMNIRADAR_LLM_CMD` | Ajouter `--mock` ou définir une variable. |
-| `quota API GitHub atteint` | 60 requêtes/heure sans jeton | Définir `GITHUB_TOKEN`. |
+| `dossier '...' inconnu dans config/categories.json` | `--folder` ne correspond à aucune catégorie | Utiliser un identifiant de la liste affichée. |
+| `quota API GitHub atteint` | 60 requêtes/heure sans jeton | Définir `GITHUB_TOKEN`, puis `radar retry --status failed`. |
 | `dépôt ... introuvable ou privé` | Nom incorrect, dépôt privé, ou renommage | Vérifier l'URL ; un dépôt privé demande un jeton autorisé. |
-| Entrée en `failed` | Erreur réseau ou HTTP | Remettre `"status":"pending"` dans `data/inbox.jsonl` puis relancer `run`. |
-| Entrée en `quarantined` | Le modèle n'a pas produit de JSON valide après 2 tentatives | Lire le fichier dans `data/quarantine/` pour voir la sortie brute. |
+| Entrée en `failed` | Erreur réseau ou HTTP | `radar retry --status failed` puis `radar run`. |
+| Entrée en `quarantined` | Le modèle n'a pas produit de JSON valide après 2 tentatives | Lire le fichier dans `data/quarantine/`, corriger le prompt ou le modèle, puis `radar retry --status quarantined`. |
+| `ligne N invalide dans data/inbox.jsonl` | Ligne JSON corrompue | Ouvrir le fichier, corriger ou supprimer la ligne. |
 
 ---
 
-## ⚠️ Limites de la V1
+## ⚠️ Limites
 
 - `match_projects.rs` est un **squelette** en dry-run : aucune source de projets existants n'est lue.
-- Pas de nouvelle tentative automatique sur erreur réseau ; seule la validation JSON a un retry.
+- Pas de nouvelle tentative automatique sur erreur réseau ; utiliser `radar retry`.
 - L'export PDF dépend d'un outil externe non embarqué.
 - `--mock` produit des champs factices pour tester le pipeline, pas une vraie analyse.
-- Le dédoublonnage se fait sur `owner/repo` tel quel : deux URL qui redirigent l'une vers l'autre comptent comme deux entrées.
-- Aucun test automatisé n'est fourni dans cette V1.
+- Le doublon après renommage est détecté au moment du `run` (appel API), pas au `add` : une URL redirigée ajoutée avant analyse crée deux entrées `pending` ; la seconde sera marquée doublon lors du traitement.
+- Un fichier `inbox.jsonl` illisible (JSON cassé) arrête la commande avec le numéro de ligne ; il n'y a pas de réparation automatique.
+- `--folder` s'applique au run entier, pas entrée par entrée.
 
 ---
 
@@ -364,21 +493,14 @@ Après 2 tentatives invalides, l'entrée passe en `quarantined`.
 
 | Version | Contenu |
 |---|---|
-| **V1 (actuelle)** | Capture, analyse mock/API/CLI, validation, fiche Markdown, export PDF optionnel, squelette de matching. |
-| **V2** | Enrichissement de la fiche, filtres de file, reprise sur erreur réseau. |
+| **V1** | Capture, analyse mock/API/CLI, validation, fiche Markdown, export PDF optionnel, squelette de matching. |
+| **V2 (actuelle)** | `retry --status`, `run --folder`, nom canonique et dédoublonnage après renommage, `analysis_source` tracé jusqu'au PDF, encodage UTF-8 robuste de la file, 29 tests unitaires. |
 | **V3** | Croisement réel avec les projets existants (`match_projects.rs`) et suggestions d'intégration. |
 
 ---
 
 <div align="center">
 
-**github-radar** · v0.1.0 · Licence MIT
+**github-radar** · v0.2.0 · Licence MIT
 
 </div>
-
-## 🧪 Contexte du projet (test FreeBuff)
-
-Ce dépôt (`github-radar`) a été conçu comme un mini-projet pratique dans VS Code pour **tester l'outil GitHub FreeBuff** sur un cas d'usage du quotidien : capturer des dépôts GitHub, les classer, produire une fiche Markdown/PDF et préparer un futur matching avec des projets existants (V3).
-
-- **État actuel :** V1 validée (`doctor`, `add`, `run --mock`, `OMNIRADAR_LLM_CMD`, quarantaine, export PDF via `.venv` + Playwright/Chromium).
-- **Fichiers de test locaux :** les wrappers `scripts/fake_llm_*.py` servent uniquement à valider les chemins nominal et d'échec (quarantaine).

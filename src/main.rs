@@ -13,11 +13,12 @@ use clap::Parser;
 use serde::Serialize;
 
 use crate::analyze_llm::{analyze_repo, LlmMode};
-use crate::cli::{Cli, Commands};
+use crate::cli::{Cli, Commands, RetryStatus};
 use crate::fetch_github::{
-    normalize_github_url, sanitize_untrusted, truncate_utf8, GitHubClient, README_CHAR_LIMIT,
+    normalize_github_url, sanitize_untrusted, split_full_name, truncate_utf8, GitHubClient,
+    README_CHAR_LIMIT,
 };
-use crate::models::{now_iso, CategoriesConfig, InboxItem, QueueStatus};
+use crate::models::{now_iso, AnalysisSource, CategoriesConfig, InboxItem, QueueStatus};
 use crate::render_pdf::{export_pdf, pdf_command_template, program_available};
 
 const CONFIG_PATH: &str = "config/categories.json";
@@ -25,6 +26,7 @@ const PROMPT_PATH: &str = "prompts/analyze_repo.txt";
 const INBOX_PATH: &str = "data/inbox.jsonl";
 const REPOS_DIR: &str = "data/repos";
 const QUARANTINE_DIR: &str = "data/quarantine";
+const ERROR_CHAR_LIMIT: usize = 1000;
 
 fn main() {
     if let Err(err) = run() {
@@ -37,7 +39,8 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Add { url } => cmd_add(&url),
-        Commands::Run { limit } => cmd_run(limit, cli.mock),
+        Commands::Run { limit, folder } => cmd_run(limit, cli.mock, folder.as_deref()),
+        Commands::Retry { status } => cmd_retry(status),
         Commands::Export { all } => cmd_export(all),
         Commands::Doctor => cmd_doctor(),
     }
@@ -47,15 +50,62 @@ fn run() -> Result<()> {
 // File d'attente (data/inbox.jsonl)
 // ---------------------------------------------------------------------------
 
+/// Décode le contenu de la file : retire le BOM UTF-8 et tolère un fichier
+/// hérité en Windows-1252 / Latin-1 (accents mal réencodés par un autre outil).
+fn decode_inbox_bytes(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|&b| decode_windows_1252_byte(b)).collect(),
+    }
+}
+
+fn decode_windows_1252_byte(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    match b {
+        0x80..=0x9F => HIGH[(b - 0x80) as usize],
+        _ => b as char,
+    }
+}
+
+/// Nettoie un message d'erreur avant stockage : UTF-8 garanti, une seule ligne,
+/// longueur plafonnée pour ne pas polluer la file.
+fn clean_error_message(message: &str) -> String {
+    let single_line: String = message
+        .chars()
+        .map(|c| match c {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.chars().count() <= ERROR_CHAR_LIMIT {
+        trimmed
+    } else {
+        let mut cut: String = trimmed.chars().take(ERROR_CHAR_LIMIT).collect();
+        cut.push_str(" [...]");
+        cut
+    }
+}
+
 fn load_inbox() -> Result<Vec<InboxItem>> {
     let path = Path::new(INBOX_PATH);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(path).with_context(|| format!("lecture {}", path.display()))?;
+    let bytes = fs::read(path).with_context(|| format!("lecture {}", path.display()))?;
+    let raw = decode_inbox_bytes(&bytes);
     let mut items = Vec::new();
     for (index, line) in raw.lines().enumerate() {
-        let line = line.trim();
+        // Un ancien fichier peut contenir un BOM au milieu d'une ligne mal réécrite.
+        let line = line.trim().trim_start_matches('\u{FEFF}').trim();
         if line.is_empty() {
             continue;
         }
@@ -76,6 +126,7 @@ fn save_inbox(items: &[InboxItem]) -> Result<()> {
         out.push_str(&serde_json::to_string(item).context("sérialisation de la file")?);
         out.push('\n');
     }
+    // Écriture UTF-8 sans BOM, une ligne JSON par entrée.
     let tmp = path.with_extension("jsonl.tmp");
     fs::write(&tmp, out.as_bytes()).with_context(|| format!("écriture {}", tmp.display()))?;
     // Windows refuse rename() si la destination existe : on remplace explicitement.
@@ -95,13 +146,14 @@ fn cmd_add(url: &str) -> Result<()> {
     let mut items = load_inbox()?;
     let key = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
 
-    if let Some(existing) = items.iter().find(|it| {
-        format!("{}/{}", it.owner.to_lowercase(), it.repo.to_lowercase()) == key
-    }) {
+    // Dédoublonnage sur le nom canonique s'il est connu, sinon sur owner/repo.
+    if let Some(existing) = items.iter().find(|it| it.dedup_key() == key) {
         println!(
-            "Déjà dans la file : {}/{} (statut : {}). Rien ajouté.",
-            existing.owner,
-            existing.repo,
+            "Déjà dans la file : {} (statut : {}). Rien ajouté.",
+            existing
+                .canonical_full_name
+                .clone()
+                .unwrap_or_else(|| format!("{}/{}", existing.owner, existing.repo)),
             existing.status.label()
         );
         return Ok(());
@@ -117,6 +169,7 @@ fn cmd_add(url: &str) -> Result<()> {
         updated_at: None,
         folder: None,
         error: None,
+        canonical_full_name: None,
     });
     save_inbox(&items)?;
     let pending = items
@@ -128,26 +181,97 @@ fn cmd_add(url: &str) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// radar run --limit <n> [--mock]
+// radar retry --status <failed|quarantined|all>
+// ---------------------------------------------------------------------------
+
+fn cmd_retry(status: RetryStatus) -> Result<()> {
+    let mut items = load_inbox()?;
+    let selected = |s: QueueStatus| match status {
+        RetryStatus::Failed => s == QueueStatus::Failed,
+        RetryStatus::Quarantined => s == QueueStatus::Quarantined,
+        RetryStatus::All => s == QueueStatus::Failed || s == QueueStatus::Quarantined,
+    };
+
+    let now = now_iso();
+    let mut count = 0u32;
+    for item in items.iter_mut() {
+        if selected(item.status) {
+            let previous = item.status.label();
+            item.status = QueueStatus::Pending;
+            item.error = None;
+            item.folder = None;
+            item.updated_at = Some(now.clone());
+            println!(
+                "  remise en attente : {} (était : {previous})",
+                item.canonical_full_name
+                    .clone()
+                    .unwrap_or_else(|| format!("{}/{}", item.owner, item.repo))
+            );
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        println!(
+            "Aucune entrée à remettre en attente (statut demandé : {}).",
+            status.label()
+        );
+        return Ok(());
+    }
+    save_inbox(&items)?;
+    let pending = items
+        .iter()
+        .filter(|it| it.status == QueueStatus::Pending)
+        .count();
+    println!(
+        "{} entrée(s) remise(s) en attente (statut : {}) → {INBOX_PATH} ({pending} en attente).",
+        count,
+        status.label()
+    );
+    println!("Lance 'radar run --limit <n>' pour les retraiter.");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// radar run --limit <n> [--folder <name>] [--mock]
 // ---------------------------------------------------------------------------
 
 enum ProcessOutcome {
     Analyzed {
         folder: String,
         fiche_path: PathBuf,
+        canonical_full_name: String,
+        analysis_source: AnalysisSource,
+    },
+    Duplicate {
+        canonical_full_name: String,
+        existing_label: String,
+        folder: Option<String>,
     },
     Quarantined {
         message: String,
+        canonical_full_name: String,
     },
 }
 
-fn cmd_run(limit: usize, mock: bool) -> Result<()> {
+fn cmd_run(limit: usize, mock: bool, force_folder: Option<&str>) -> Result<()> {
     if limit == 0 {
         println!("--limit 0 : rien à faire.");
         return Ok(());
     }
 
     let cfg = CategoriesConfig::load(Path::new(CONFIG_PATH))?;
+    if let Some(folder) = force_folder {
+        if !cfg.contains(folder) {
+            let known: Vec<&str> = cfg.categories.iter().map(|c| c.id.as_str()).collect();
+            bail!(
+                "dossier '{}' inconnu dans {} : valeurs possibles : {}",
+                folder,
+                CONFIG_PATH,
+                known.join(", ")
+            );
+        }
+    }
     let prompt_template =
         fs::read_to_string(PROMPT_PATH).with_context(|| format!("lecture {PROMPT_PATH}"))?;
     let mode = LlmMode::from_env(mock)?;
@@ -167,9 +291,14 @@ fn cmd_run(limit: usize, mock: bool) -> Result<()> {
     let to_process: Vec<usize> = pending.into_iter().take(limit).collect();
 
     println!("Mode d'analyse : {}", mode.label());
+    if let Some(folder) = force_folder {
+        println!("Dossier forcé : {folder}");
+    }
+    println!("Source enregistrée : {}", mode.analysis_source().label());
     println!("Traitement de {} entrée(s) en attente...", to_process.len());
 
     let mut ok_count = 0u32;
+    let mut duplicate_count = 0u32;
     let mut quarantine_count = 0u32;
     let mut failed_count = 0u32;
 
@@ -178,27 +307,65 @@ fn cmd_run(limit: usize, mock: bool) -> Result<()> {
         let repo = items[index].repo.clone();
         println!("\n→ {owner}/{repo}");
 
-        match process_one(&owner, &repo, &client, &mode, &prompt_template, &cfg) {
-            Ok(ProcessOutcome::Analyzed { folder, fiche_path }) => {
+        match process_one(
+            &items,
+            index,
+            &client,
+            &mode,
+            &prompt_template,
+            &cfg,
+            force_folder,
+        ) {
+            Ok(ProcessOutcome::Analyzed {
+                folder,
+                fiche_path,
+                canonical_full_name,
+                analysis_source,
+            }) => {
                 ok_count += 1;
+                apply_canonical_name(&mut items[index], &canonical_full_name);
                 items[index].status = QueueStatus::Done;
                 items[index].folder = Some(folder.clone());
                 items[index].error = None;
                 items[index].updated_at = Some(now_iso());
                 save_inbox(&items)?;
-                println!("  OK → dossier '{folder}' (fiche : {})", fiche_path.display());
+                println!(
+                    "  OK → dossier '{folder}' [source: {}] (fiche : {})",
+                    analysis_source.label(),
+                    fiche_path.display()
+                );
             }
-            Ok(ProcessOutcome::Quarantined { message }) => {
+            Ok(ProcessOutcome::Duplicate {
+                canonical_full_name,
+                existing_label,
+                folder,
+            }) => {
+                duplicate_count += 1;
+                apply_canonical_name(&mut items[index], &canonical_full_name);
+                items[index].status = QueueStatus::Done;
+                items[index].folder = folder;
+                items[index].error = None;
+                items[index].updated_at = Some(now_iso());
+                save_inbox(&items)?;
+                println!(
+                    "  DOUBLON → {canonical_full_name} déjà analysé (entrée existante : {existing_label}). Pas de nouvelle analyse."
+                );
+            }
+            Ok(ProcessOutcome::Quarantined {
+                message,
+                canonical_full_name,
+            }) => {
                 quarantine_count += 1;
+                apply_canonical_name(&mut items[index], &canonical_full_name);
                 items[index].status = QueueStatus::Quarantined;
-                items[index].error = Some(message.clone());
+                items[index].error = Some(clean_error_message(&message));
                 items[index].updated_at = Some(now_iso());
                 save_inbox(&items)?;
                 println!("  QUARANTAINE → {message}");
             }
             Err(err) => {
                 failed_count += 1;
-                let message = format!("{err:#}");
+                let message = clean_error_message(&format!("{err:#}"));
                 items[index].status = QueueStatus::Failed;
                 items[index].error = Some(message.clone());
                 items[index].updated_at = Some(now_iso());
@@ -209,25 +376,70 @@ fn cmd_run(limit: usize, mock: bool) -> Result<()> {
     }
 
     println!(
-        "\nRésumé : {ok_count} analysé(s), {quarantine_count} en quarantaine, {failed_count} en échec."
+        "\nRésumé : {ok_count} analysé(s), {duplicate_count} doublon(s) ignoré(s), {quarantine_count} en quarantaine, {failed_count} en échec."
     );
+    if duplicate_count > 0 {
+        println!("Doublon = dépôt déjà analysé sous son nom canonique (renommage ou redirection GitHub).");
+    }
     Ok(())
 }
 
+/// Aligne l'entrée de la file sur le nom canonique renvoyé par GitHub.
+fn apply_canonical_name(item: &mut InboxItem, canonical_full_name: &str) {
+    if let Some((owner, repo)) = split_full_name(canonical_full_name) {
+        item.owner = owner;
+        item.repo = repo;
+        item.url = format!("https://github.com/{canonical_full_name}");
+    }
+    item.canonical_full_name = Some(canonical_full_name.to_string());
+}
+
 fn process_one(
-    owner: &str,
-    repo: &str,
+    items: &[InboxItem],
+    index: usize,
     client: &GitHubClient,
     mode: &LlmMode,
     prompt_template: &str,
     cfg: &CategoriesConfig,
+    force_folder: Option<&str>,
 ) -> Result<ProcessOutcome> {
+    let requested_owner = items[index].owner.clone();
+    let requested_repo = items[index].repo.clone();
+
     let meta = client
-        .fetch_meta(owner, repo)
-        .with_context(|| format!("récupération des métadonnées de {owner}/{repo}"))?;
+        .fetch_meta(&requested_owner, &requested_repo)
+        .with_context(|| format!("récupération des métadonnées de {requested_owner}/{requested_repo}"))?;
+
+    // Nom canonique : GitHub suit les redirections et renvoie le nom actuel.
+    let canonical_full_name = meta.full_name.clone();
+    let canonical_key = canonical_full_name.to_lowercase();
+    let owner = meta.owner.clone();
+    let repo = meta.repo.clone();
+    if canonical_key != format!("{requested_owner}/{requested_repo}").to_lowercase() {
+        println!("  Nom canonique : {canonical_full_name} (demandé : {requested_owner}/{requested_repo})");
+    }
+
+    // Dédoublonnage après renommage/redirection : une autre entrée analysée porte déjà ce nom.
+    for (other_index, other) in items.iter().enumerate() {
+        if other_index == index || other.status != QueueStatus::Done {
+            continue;
+        }
+        if other.dedup_key() == canonical_key {
+            let existing_label = other
+                .canonical_full_name
+                .clone()
+                .unwrap_or_else(|| format!("{}/{}", other.owner, other.repo));
+            return Ok(ProcessOutcome::Duplicate {
+                canonical_full_name,
+                existing_label,
+                folder: other.folder.clone(),
+            });
+        }
+    }
+
     let readme_raw = client
-        .fetch_readme(owner, repo)
-        .with_context(|| format!("récupération du README de {owner}/{repo}"))?;
+        .fetch_readme(&owner, &repo)
+        .with_context(|| format!("récupération du README de {canonical_full_name}"))?;
 
     let readme_truncated = truncate_utf8(&readme_raw, README_CHAR_LIMIT);
     let (readme_clean, security_flags) = sanitize_untrusted(&readme_truncated);
@@ -240,8 +452,18 @@ fn process_one(
     }
 
     match analyze_repo(mode, prompt_template, &meta, &readme_clean, &security_flags, cfg) {
-        Ok(analysis) => {
-            let dir = repo_artifact_dir(&analysis.folder, owner, repo);
+        Ok(mut analysis) => {
+            if let Some(folder) = force_folder {
+                if analysis.folder != folder {
+                    analysis.missing_info.push(format!(
+                        "dossier '{}' remplacé par '{}' (option --folder)",
+                        analysis.folder, folder
+                    ));
+                    analysis.folder = folder.to_string();
+                }
+            }
+
+            let dir = repo_artifact_dir(&analysis.folder, &owner, &repo);
             fs::create_dir_all(&dir).with_context(|| format!("création {}", dir.display()))?;
 
             write_json(&dir.join("raw_meta.json"), &meta)?;
@@ -256,6 +478,8 @@ fn process_one(
             Ok(ProcessOutcome::Analyzed {
                 folder: analysis.folder,
                 fiche_path: fiche,
+                canonical_full_name,
+                analysis_source: analysis.analysis_source,
             })
         }
         Err(err) => {
@@ -272,8 +496,10 @@ fn process_one(
             let record = serde_json::json!({
                 "owner": owner,
                 "repo": repo,
+                "canonical_full_name": canonical_full_name,
                 "quarantined_at": now_iso(),
-                "error": err.message,
+                "analysis_source": mode.analysis_source(),
+                "error": clean_error_message(&err.message),
                 "raw_model_outputs": err.raw_outputs,
                 "security_flags": security_flags,
                 "meta": meta,
@@ -282,6 +508,7 @@ fn process_one(
             write_json(&path, &record)?;
             Ok(ProcessOutcome::Quarantined {
                 message: format!("{} (détail : {})", err.message, path.display()),
+                canonical_full_name,
             })
         }
     }
@@ -397,14 +624,22 @@ fn cmd_doctor() -> Result<()> {
 
     match load_inbox() {
         Ok(items) => {
-            let pending = items
-                .iter()
-                .filter(|it| it.status == QueueStatus::Pending)
-                .count();
+            let count = |status: QueueStatus| {
+                items.iter().filter(|it| it.status == status).count()
+            };
+            let pending = count(QueueStatus::Pending);
+            let done = count(QueueStatus::Done);
+            let failed = count(QueueStatus::Failed);
+            let quarantined = count(QueueStatus::Quarantined);
             println!(
-                "[INFO] {INBOX_PATH} : {} entrée(s), {pending} en attente",
+                "[INFO] {INBOX_PATH} : {} entrée(s), {pending} en attente, {done} analysée(s), {failed} en échec, {quarantined} en quarantaine",
                 items.len()
             );
+            if failed + quarantined > 0 {
+                println!(
+                    "[INFO] reprise possible : radar retry --status failed | quarantined | all"
+                );
+            }
         }
         Err(err) => {
             warnings += 1;
@@ -422,7 +657,11 @@ fn cmd_doctor() -> Result<()> {
     }
 
     match LlmMode::from_env(false) {
-        Ok(mode) => println!("[OK]   mode LLM par défaut : {}", mode.label()),
+        Ok(mode) => println!(
+            "[OK]   mode LLM par défaut : {} [source : {}]",
+            mode.label(),
+            mode.analysis_source().label()
+        ),
         Err(_) => println!(
             "[INFO] aucun LLM configuré : utilise --mock, ou définis OPENAI_API_KEY, ou OMNIRADAR_LLM_CMD"
         ),
@@ -431,7 +670,9 @@ fn cmd_doctor() -> Result<()> {
         .map(|t| !t.trim().is_empty())
         .unwrap_or(false)
     {
-        println!("[OK]   OMNIRADAR_LLM_CMD défini (hook CLI/FreeBuff actif)");
+        println!(
+            "[OK]   OMNIRADAR_LLM_CMD défini (hook CLI/FreeBuff actif, source enregistrée : cli_wrapper)"
+        );
     }
     if let Ok(base) = std::env::var("OPENAI_BASE_URL") {
         println!("[INFO] OPENAI_BASE_URL={base}");
@@ -456,4 +697,84 @@ fn cmd_doctor() -> Result<()> {
         println!("{warnings} avertissement(s) à corriger.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_inbox_strips_utf8_bom() {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice("{\"error\":\"dépôt introuvable — échec\"}\n".as_bytes());
+        let text = decode_inbox_bytes(&bytes);
+        assert!(text.starts_with('{'));
+        assert!(text.contains("dépôt introuvable — échec"));
+    }
+
+    #[test]
+    fn decode_inbox_recovers_legacy_windows_1252_accents() {
+        // "échec déjà" encodé en Windows-1252 (é = 0xE9, à = 0xE0).
+        let bytes = b"\xE9chec d\xE9j\xE0";
+        let text = decode_inbox_bytes(bytes);
+        assert_eq!(text, "échec déjà");
+    }
+
+    #[test]
+    fn decode_inbox_keeps_valid_utf8_without_bom() {
+        let text = decode_inbox_bytes("échec d’analyse".as_bytes());
+        assert_eq!(text, "échec d’analyse");
+    }
+
+    #[test]
+    fn clean_error_message_is_single_line_and_bounded() {
+        let raw = format!("ligne1\r\nligne2\t{}", "é".repeat(2000));
+        let out = clean_error_message(&raw);
+        assert!(!out.contains('\n'));
+        assert!(!out.contains('\r'));
+        assert!(out.chars().count() <= ERROR_CHAR_LIMIT + 6);
+        assert!(out.ends_with("[...]"));
+    }
+
+    #[test]
+    fn save_and_load_inbox_roundtrip_with_accents() {
+        // Test isolé du répertoire courant : vérifie le roundtrip via les helpers de décodage.
+        let item = InboxItem {
+            url: "https://github.com/owner/repo".to_string(),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+            added_at: now_iso(),
+            status: QueueStatus::Failed,
+            updated_at: Some(now_iso()),
+            folder: None,
+            error: Some(clean_error_message("quota API atteint — réessaie plus tard")),
+            canonical_full_name: Some("owner/repo".to_string()),
+        };
+        let line = serde_json::to_string(&item).unwrap();
+        let decoded = decode_inbox_bytes(line.as_bytes());
+        let back: InboxItem = serde_json::from_str(&decoded).unwrap();
+        assert_eq!(back.error.as_deref(), Some("quota API atteint — réessaie plus tard"));
+        assert_eq!(back.status, QueueStatus::Failed);
+        assert_eq!(back.dedup_key(), "owner/repo");
+    }
+
+    #[test]
+    fn apply_canonical_name_updates_owner_repo_and_url() {
+        let mut item = InboxItem {
+            url: "https://github.com/old/name".to_string(),
+            owner: "old".to_string(),
+            repo: "name".to_string(),
+            added_at: now_iso(),
+            status: QueueStatus::Pending,
+            updated_at: None,
+            folder: None,
+            error: None,
+            canonical_full_name: None,
+        };
+        apply_canonical_name(&mut item, "NewOwner/NewRepo");
+        assert_eq!(item.owner, "NewOwner");
+        assert_eq!(item.repo, "NewRepo");
+        assert_eq!(item.url, "https://github.com/NewOwner/NewRepo");
+        assert_eq!(item.canonical_full_name.as_deref(), Some("NewOwner/NewRepo"));
+    }
 }

@@ -142,24 +142,53 @@ def normalize(text: str) -> str:
     return re.sub(r"[^\w]+", " ", text).strip()
 
 
-def mock_banner(analysis: dict, fiche: str) -> str:
-    keys = ("mock", "is_mock", "mode", "analysis_mode", "provider", "llm_provider", "model", "generator")
-    scopes = [analysis] + [v for k, v in analysis.items() if k in ("meta", "metadata") and isinstance(v, dict)]
-    flagged = any(
-        (k in ("mock", "is_mock") and s.get(k) is True) or "mock" in str(s.get(k, "")).casefold()
-        for s in scopes for k in keys
-    )
+SOURCE_BANNERS = {
+    "mock": (
+        "warn",
+        "ANALYSE MOCK / NON VÉRIFIÉE (mock)",
+        "Contenu simulé par --mock : ne pas l’utiliser pour décider. "
+        "Les métadonnées viennent de raw_meta.json.",
+    ),
+    "cli_wrapper": (
+        "warn",
+        "ANALYSE CLI WRAPPER (cli_wrapper)",
+        "Réponse produite par une commande externe (OMNIRADAR_LLM_CMD) : outil local, "
+        "wrapper ou script de test. Ce n’est pas une analyse LLM standard.",
+    ),
+    "llm_api": (
+        "info",
+        "ANALYSE LLM API (llm_api)",
+        "Réponse produite par une API compatible OpenAI. "
+        "Affirmations à vérifier dans le dépôt.",
+    ),
+}
+
+
+def analysis_source_label(analysis: dict) -> str | None:
+    source = analysis.get("analysis_source")
+    if isinstance(source, str) and source.strip().lower() in SOURCE_BANNERS:
+        return source.strip().lower()
+    return None
+
+
+def origin_banner(analysis: dict, fiche: str) -> str:
+    """Bandeau d'origine : utilise analysis_source (V2), sinon détection héritée V1."""
+    source = analysis_source_label(analysis)
+    if source:
+        kind, title, text = SOURCE_BANNERS[source]
+        return (f'<div class="box {kind}"><b>{escape(title)}</b><br>'
+                f'{escape(text)}</div>')
+
+    # Fichier V1 sans analysis_source : détection de secours par marqueurs.
     marker = re.compile(r"\[mock\]|--mock|\bmock[ _-](analysis|mode|llm|provider)\b|\banalyse[ _-]mock\b", re.I)
     text = fiche + "\n" + json.dumps(analysis, ensure_ascii=False)
-    if flagged or marker.search(text):
+    if marker.search(text):
         return ('<div class="box warn"><b>ANALYSE MOCK / NON VÉRIFIÉE</b><br>'
                 'Contenu simulé : ne pas l’utiliser pour décider. Les métadonnées viennent de raw_meta.json.</div>')
     if not analysis:
         return '<div class="box warn"><b>ORIGINE DE L’ANALYSE INCONNUE / NON VÉRIFIÉE</b></div>'
-    model = first(analysis, "model", "llm_provider", "provider")
-    suffix = f" · {escape(fmt(model))}" if model else ""
-    return (f'<div class="box info"><b>ANALYSE LLM{suffix}</b><br>'
-            'Aucun marqueur mock détecté. Affirmations à vérifier dans le dépôt.</div>')
+    return ('<div class="box warn"><b>ORIGINE DE L’ANALYSE NON RENSEIGNÉE (fichier V1)</b><br>'
+            'Relancer l’analyse avec la V2 pour indiquer la source (mock, cli_wrapper, llm_api).</div>')
 
 
 def metadata_table(meta: dict) -> str:
@@ -261,12 +290,15 @@ def build_html(md_path: Path) -> tuple[str, str]:
     if warnings:
         missing = f'<div class="box warn"><b>Données incomplètes :</b> {escape(" ; ".join(warnings))}</div>'
 
+    source = analysis_source_label(analysis)
+    source_txt = f" · source {source}" if source else ""
+
     page = f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <title>{escape(name)} — fiche de veille</title><style>{CSS}</style></head><body>
-<header><div class="eyebrow">Veille technique · {escape(fmt(folder))} · générée le {datetime.now():%d/%m/%Y}</div>
+<header><div class="eyebrow">Veille technique · {escape(fmt(folder))}{escape(source_txt)} · générée le {datetime.now():%d/%m/%Y}</div>
 <h1>{escape(name)}</h1><p>{link(url) if url else ''}</p>
 <div>{''.join(f'<span class="tag">{escape(t)}</span>' for t in tags)}</div></header>
-{mock_banner(analysis, fiche)}{missing}{lede}
+{origin_banner(analysis, fiche)}{missing}{lede}
 <div class="kpis">{''.join(f'<div class="kpi"><span>{escape(k)}</span><b>{escape(v)}</b></div>' for k, v in cards)}</div>
 {security}{metadata_table(meta)}
 <main>{markdown_body(fiche_body)}</main>
