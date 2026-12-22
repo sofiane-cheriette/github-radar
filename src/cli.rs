@@ -1,8 +1,10 @@
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand, ValueEnum};
 
 /// GitHub Radar — capture, analyse et fiche Markdown/PDF de dépôts GitHub.
 #[derive(Debug, Parser)]
-#[command(name = "radar", version, about = "GitHub Radar V2")]
+#[command(name = "radar", version, about = "GitHub Radar V3")]
 pub struct Cli {
     /// Utilise l'analyse factice déterministe (hors ligne, sans clé API)
     #[arg(long, global = true)]
@@ -55,6 +57,16 @@ pub enum Commands {
         status: RetryStatus,
     },
 
+    /// Analyse un README isolé (README-only, sans toucher à inbox.jsonl)
+    SuggestReadme {
+        /// Chemin du fichier README à analyser
+        readme: PathBuf,
+
+        /// Nombre maximum de projets locaux proposés
+        #[arg(long, default_value_t = 3)]
+        top: usize,
+    },
+
     /// Exporte les fiches Markdown en PDF via l'outil externe configuré
     Export {
         /// Exporte toutes les fiches sous data/repos
@@ -64,4 +76,28 @@ pub enum Commands {
 
     /// Vérifie la configuration et les dépendances locales
     Doctor,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggest_readme_parses_with_default_and_custom_top() {
+        let cli = Cli::try_parse_from(["radar", "suggest-readme", "README.md"])
+            .expect("sous-commande valide");
+        match cli.command {
+            Commands::SuggestReadme { readme, top } => {
+                assert_eq!(readme, PathBuf::from("README.md"));
+                assert_eq!(top, 3);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        let cli = Cli::try_parse_from(["radar", "suggest-readme", "doc.md", "--top", "5"])
+            .expect("option --top valide");
+        match cli.command {
+            Commands::SuggestReadme { top, .. } => assert_eq!(top, 5),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
 }

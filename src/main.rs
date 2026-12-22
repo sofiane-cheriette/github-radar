@@ -41,6 +41,7 @@ fn run() -> Result<()> {
         Commands::Add { url } => cmd_add(&url),
         Commands::Run { limit, folder } => cmd_run(limit, cli.mock, folder.as_deref()),
         Commands::Retry { status } => cmd_retry(status),
+        Commands::SuggestReadme { readme, top } => cmd_suggest_readme(&readme, top),
         Commands::Export { all } => cmd_export(all),
         Commands::Doctor => cmd_doctor(),
     }
@@ -50,9 +51,9 @@ fn run() -> Result<()> {
 // File d'attente (data/inbox.jsonl)
 // ---------------------------------------------------------------------------
 
-/// Décode le contenu de la file : retire le BOM UTF-8 et tolère un fichier
+/// Décode un texte (file ou README) : retire le BOM UTF-8 et tolère un fichier
 /// hérité en Windows-1252 / Latin-1 (accents mal réencodés par un autre outil).
-fn decode_inbox_bytes(bytes: &[u8]) -> String {
+fn decode_text_bytes(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
@@ -101,7 +102,7 @@ fn load_inbox() -> Result<Vec<InboxItem>> {
         return Ok(Vec::new());
     }
     let bytes = fs::read(path).with_context(|| format!("lecture {}", path.display()))?;
-    let raw = decode_inbox_bytes(&bytes);
+    let raw = decode_text_bytes(&bytes);
     let mut items = Vec::new();
     for (index, line) in raw.lines().enumerate() {
         // Un ancien fichier peut contenir un BOM au milieu d'une ligne mal réécrite.
@@ -472,6 +473,36 @@ fn process_one(
                 }
             }
 
+            // Matching local : lit uniquement config/projects.local.json.
+            // Les projets ne sont jamais transmis au LLM ni inclus dans le prompt.
+            let loaded_projects = match_projects::load_local_projects();
+            if let Some(note) = loaded_projects.notice_fr() {
+                println!("  [match_projects] {note}");
+            }
+            let matches = match_projects::match_analysis(
+                &analysis,
+                meta.language.as_deref(),
+                &loaded_projects,
+                match_projects::DEFAULT_TOP_N,
+            );
+            if !matches.is_empty() {
+                println!(
+                    "  [match_projects] {} projet(s) local(aux) proche(s) :",
+                    matches.len()
+                );
+                for m in &matches {
+                    println!(
+                        "    - {} (score {}/100) : {}",
+                        m.name,
+                        m.score,
+                        m.reasons.join(" ; ")
+                    );
+                }
+            } else if !loaded_projects.is_empty() {
+                println!("  [match_projects] aucune correspondance avec les projets locaux");
+            }
+            analysis.project_matches = matches;
+
             let dir = repo_artifact_dir(&analysis.folder, &owner, &repo);
             fs::create_dir_all(&dir).with_context(|| format!("création {}", dir.display()))?;
 
@@ -481,8 +512,6 @@ fn process_one(
             let markdown = analysis.render_markdown(&meta);
             let fiche = dir.join("fiche.md");
             fs::write(&fiche, markdown).with_context(|| format!("écriture {}", fiche.display()))?;
-
-            match_projects::dry_run(&analysis, cfg)?;
 
             Ok(ProcessOutcome::Analyzed {
                 folder: analysis.folder,
@@ -534,6 +563,75 @@ fn repo_artifact_dir(folder: &str, owner: &str, repo: &str) -> PathBuf {
 fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     let text = serde_json::to_string_pretty(value).context("sérialisation JSON")?;
     fs::write(path, text).with_context(|| format!("écriture {}", path.display()))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// radar suggest-readme <chemin> [--top N]
+// ---------------------------------------------------------------------------
+
+/// Analyse légère d'un README isolé : lecture du seul fichier fourni, aucun appel
+/// réseau, aucune écriture, `data/inbox.jsonl` non touché.
+fn cmd_suggest_readme(readme_path: &Path, top: usize) -> Result<()> {
+    if !readme_path.is_file() {
+        bail!("README introuvable : {}", readme_path.display());
+    }
+    let bytes =
+        fs::read(readme_path).with_context(|| format!("lecture {}", readme_path.display()))?;
+    let raw = decode_text_bytes(&bytes);
+    let cfg = CategoriesConfig::load(Path::new(CONFIG_PATH))?;
+    let loaded = match_projects::load_local_projects();
+    let suggestion = match_projects::suggest_from_readme(&raw, &cfg, &loaded, top);
+
+    println!(
+        "README analysé localement (README-only, aucun envoi réseau, inbox.jsonl non modifié) : {}",
+        readme_path.display()
+    );
+    if !suggestion.security_flags.is_empty() {
+        println!(
+            "Sécurité : {} signal(aux) détecté(s) : {}",
+            suggestion.security_flags.len(),
+            suggestion.security_flags.join(" | ")
+        );
+    }
+    println!(
+        "Catégorie proposée : {} ({})",
+        suggestion.folder, suggestion.folder_label
+    );
+    if !suggestion.matched_keywords.is_empty() {
+        println!("  mots-clés : {}", suggestion.matched_keywords.join(", "));
+    }
+    println!(
+        "Tags proposés : {}",
+        if suggestion.tags.is_empty() {
+            "Non précisé".to_string()
+        } else {
+            suggestion.tags.join(", ")
+        }
+    );
+    println!(
+        "Stack détectée : {}",
+        if suggestion.stack.is_empty() {
+            "Non précisé".to_string()
+        } else {
+            suggestion.stack.join(", ")
+        }
+    );
+    match &suggestion.projects_notice {
+        Some(note) => println!("Matching local : {note}"),
+        None if suggestion.matches.is_empty() => {
+            println!("Matching local : aucune correspondance (score > 0)")
+        }
+        None => {
+            println!("Matching local — {} projet(s) :", suggestion.matches.len());
+            for m in &suggestion.matches {
+                println!("  - {} (score {}/100)", m.name, m.score);
+                for reason in &m.reasons {
+                    println!("      · {reason}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -633,6 +731,24 @@ fn cmd_doctor() -> Result<()> {
         }
     }
 
+    let loaded_projects = match_projects::load_local_projects();
+    match &loaded_projects.origin {
+        match_projects::ProjectsOrigin::Local { path, count } => println!(
+            "[OK]   {path} : {count} projet(s) — matching local actif (jamais envoyé au LLM)"
+        ),
+        match_projects::ProjectsOrigin::Missing { path } => println!(
+            "[INFO] {path} absent : matching local ignoré (copier {} vers {path})",
+            match_projects::PROJECTS_EXAMPLE_PATH
+        ),
+        match_projects::ProjectsOrigin::Empty { path } => {
+            println!("[INFO] {path} ne contient aucun projet : matching local ignoré")
+        }
+        match_projects::ProjectsOrigin::Invalid { path, error } => {
+            warnings += 1;
+            println!("[WARN] {path} illisible ({error}) : matching local ignoré");
+        }
+    }
+
     match load_inbox() {
         Ok(items) => {
             let count = |status: QueueStatus| items.iter().filter(|it| it.status == status).count();
@@ -718,7 +834,7 @@ mod tests {
     fn decode_inbox_strips_utf8_bom() {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice("{\"error\":\"dépôt introuvable — échec\"}\n".as_bytes());
-        let text = decode_inbox_bytes(&bytes);
+        let text = decode_text_bytes(&bytes);
         assert!(text.starts_with('{'));
         assert!(text.contains("dépôt introuvable — échec"));
     }
@@ -727,13 +843,13 @@ mod tests {
     fn decode_inbox_recovers_legacy_windows_1252_accents() {
         // "échec déjà" encodé en Windows-1252 (é = 0xE9, à = 0xE0).
         let bytes = b"\xE9chec d\xE9j\xE0";
-        let text = decode_inbox_bytes(bytes);
+        let text = decode_text_bytes(bytes);
         assert_eq!(text, "échec déjà");
     }
 
     #[test]
     fn decode_inbox_keeps_valid_utf8_without_bom() {
-        let text = decode_inbox_bytes("échec d’analyse".as_bytes());
+        let text = decode_text_bytes("échec d’analyse".as_bytes());
         assert_eq!(text, "échec d’analyse");
     }
 
@@ -764,7 +880,7 @@ mod tests {
             canonical_full_name: Some("owner/repo".to_string()),
         };
         let line = serde_json::to_string(&item).unwrap();
-        let decoded = decode_inbox_bytes(line.as_bytes());
+        let decoded = decode_text_bytes(line.as_bytes());
         let back: InboxItem = serde_json::from_str(&decoded).unwrap();
         assert_eq!(
             back.error.as_deref(),

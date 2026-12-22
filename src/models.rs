@@ -233,6 +233,15 @@ impl AnalysisSource {
     }
 }
 
+/// Projet local rapproché d'une analyse. Calculé localement, jamais envoyé au LLM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMatch {
+    pub name: String,
+    pub score: u32,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Analysis {
     pub repo_name: String,
@@ -256,6 +265,9 @@ pub struct Analysis {
     /// Renseigné par le pipeline après validation (`mock`, `cli_wrapper`, `llm_api`).
     #[serde(default)]
     pub analysis_source: AnalysisSource,
+    /// Top N des projets locaux proches, calculé par `match_projects` (jamais envoyé au LLM).
+    #[serde(default)]
+    pub project_matches: Vec<ProjectMatch>,
 }
 
 /// Valide l'analyse et normalise le dossier cible.
@@ -398,6 +410,18 @@ impl Analysis {
             self.confidence_score, self.integration_cost
         ));
 
+        md.push_str("## Correspondances avec les projets locaux\n\n");
+        if self.project_matches.is_empty() {
+            md.push_str(
+                "- Aucune correspondance (manifeste `config/projects.local.json` absent ou aucun projet ne marque de points)\n\n",
+            );
+        } else {
+            for m in &self.project_matches {
+                md.push_str(&format!("### {} — score {}/100\n\n", m.name, m.score));
+                push_bullets(&mut md, &m.reasons);
+            }
+        }
+
         md.push_str("## Métadonnées du dépôt\n\n");
         md.push_str("| Champ | Valeur |\n|---|---|\n");
         let rows: Vec<(&str, String)> = vec![
@@ -514,6 +538,7 @@ mod tests {
             missing_info: Vec::new(),
             security_flags: Vec::new(),
             analysis_source: AnalysisSource::Mock,
+            project_matches: Vec::new(),
         }
     }
 
@@ -661,6 +686,44 @@ mod tests {
         }"#;
         let a: Analysis = serde_json::from_str(raw).expect("JSON V1 lisible");
         assert_eq!(a.analysis_source, AnalysisSource::LlmApi);
+    }
+
+    #[test]
+    fn render_markdown_includes_project_matches() {
+        let cfg = cfg();
+        let mut a = validate_and_normalize(valid_analysis(), &cfg).unwrap();
+        a.project_matches = vec![ProjectMatch {
+            name: "exemple-veille".to_string(),
+            score: 65,
+            reasons: vec!["dossier 'ai-tools' couvert par le projet (+25)".to_string()],
+        }];
+        let meta: RepoMeta = serde_json::from_value(serde_json::json!({
+            "owner": "o",
+            "repo": "r",
+            "full_name": "o/r",
+            "html_url": "https://github.com/o/r",
+            "description": null,
+            "homepage": null,
+            "language": null,
+            "license": null,
+            "stargazers_count": null,
+            "forks_count": null,
+            "open_issues_count": null,
+            "created_at": null,
+            "pushed_at": null,
+            "default_branch": null,
+            "archived": null,
+            "fork": null
+        }))
+        .unwrap();
+        let md = a.render_markdown(&meta);
+        assert!(md.contains("## Correspondances avec les projets locaux"));
+        assert!(md.contains("### exemple-veille — score 65/100"));
+        assert!(md.contains("dossier 'ai-tools' couvert par le projet (+25)"));
+
+        a.project_matches.clear();
+        let empty = a.render_markdown(&meta);
+        assert!(empty.contains("Aucune correspondance"));
     }
 
     #[test]

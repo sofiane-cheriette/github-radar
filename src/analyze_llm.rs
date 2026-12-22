@@ -483,14 +483,15 @@ fn mock_analysis(
     }
 
     let integration_ideas = vec![
-        "Non précisé : la liste de tes projets existants n'est pas fournie à github-radar."
+        "Pistes génériques : le matching local avec config/projects.local.json est ajouté séparément dans la fiche."
             .to_string(),
         "Mode --mock : les pistes réelles seront produites par le modèle en mode API.".to_string(),
     ];
 
     let mut missing_info = vec![
         "Analyse --mock : summary, cas d'usage et pistes d'intégration sont factices.".to_string(),
-        "Liste des projets existants non fournie à l'outil.".to_string(),
+        "Matching local dépendant de config/projects.local.json (optionnel, jamais envoyé au LLM)."
+            .to_string(),
     ];
     if meta.license.is_none() {
         missing_info.push("Licence absente des métadonnées.".to_string());
@@ -513,6 +514,7 @@ fn mock_analysis(
         missing_info,
         security_flags: security_flags.to_vec(),
         analysis_source: AnalysisSource::Mock,
+        project_matches: Vec::new(),
     }
 }
 

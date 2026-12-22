@@ -1,4 +1,4 @@
-﻿/target/
+/target/
 /.venv/
 __pycache__/
 *.py[cod]
@@ -6,6 +6,7 @@ __pycache__/
 /data/inbox.jsonl
 /data/repos/
 /data/quarantine/
+/config/projects.local.json
 .env
 .env.*
 !.env.example

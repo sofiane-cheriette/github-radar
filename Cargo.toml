@@ -1,8 +1,8 @@
 [package]
 name = "github-radar"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "GitHub Radar V2 : capture d'URL GitHub, analyse structurée tracée et fiche Markdown/PDF"
+description = "GitHub Radar V3 : capture d'URL GitHub, analyse structurée tracée, matching local README-only et fiche Markdown/PDF"
 license = "MIT"
 
 [dependencies]

@@ -9,8 +9,8 @@
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)
 ![Edition](https://img.shields.io/badge/Cargo-ready-blue?logo=rust)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
-![Tests](https://img.shields.io/badge/tests-29%20unitaires-brightgreen)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Tests](https://img.shields.io/badge/tests-42%20unitaires-brightgreen)
 
 </div>
 
@@ -19,6 +19,7 @@
 ## 📑 Sommaire
 
 - [Présentation](#-présentation)
+- [Nouveautés V3](#-nouveautés-v3)
 - [Nouveautés V2](#-nouveautés-v2)
 - [Fonctionnalités](#-fonctionnalités)
 - [Arborescence du projet](#-arborescence-du-projet)
@@ -59,6 +60,20 @@ URL GitHub ──▶ inbox.jsonl ──▶ API GitHub ──▶ LLM (mock / Open
 
 ---
 
+## 🆕 Nouveautés V3
+
+| Changement | Détail |
+|---|---|
+| **`radar suggest-readme <README.md>`** | Analyse légère d'un README isolé : catégorie, tags, stack détectée et pistes de matching. Aucun réseau, aucune écriture, `data/inbox.jsonl` non touché. Option `--top <n>` (défaut 3). |
+| **Manifeste des projets locaux** | `config/projects.example.json` (versionné) sert de modèle ; `config/projects.local.json` (ignoré par Git) décrit tes projets : `name`, `stack`, `tags`, `needs`, `goals`. Fichier absent ⇒ matching ignoré avec message explicite, sans erreur bloquante. |
+| **Moteur de matching local** | `src/match_projects.rs` calcule un score déterministe et explicable : dossier (+25), tags partagés (+15 ×2 max), langage/stack (+25), besoins/objectifs (+10 ×2 max). Total ≤ 100, tri par score décroissant puis nom croissant, top N. |
+| **Intégration dans la fiche** | Les correspondances sont stockées dans `analysis.json` (`project_matches`) et rendues dans `fiche.md` (section « Correspondances avec les projets locaux »), donc dans le PDF via `scripts/md_to_pdf.py`. |
+| **Confidentialité README-only** | Le LLM reçoit uniquement les métadonnées GitHub et le README tronqué/nettoyé. Le code source, l'arborescence, les chemins locaux et le manifeste des projets ne sont jamais envoyés. |
+| **Tests unitaires Rust** | 42 tests : `suggest-readme`, scoring, égalité/tri des scores, absence de `config/projects.local.json`, etc. |
+| **Version** | `0.3.0`. Les fichiers V2 sans `project_matches` restent lisibles (liste vide par défaut). |
+
+---
+
 ## 🆕 Nouveautés V2
 
 | Changement | Détail |
@@ -88,7 +103,8 @@ URL GitHub ──▶ inbox.jsonl ──▶ API GitHub ──▶ LLM (mock / Open
 | 📁 | **Dossier forcé** | `radar run --folder <name>` range un run entier dans une catégorie choisie. |
 | 📝 | **Fiche Markdown** | Source de vérité : résumé, cas d'usage, limites, pistes d'intégration, métadonnées, source. |
 | 📄 | **Export PDF** | Délègue à un outil externe configurable (`scripts/md_to_pdf.py`, `pandoc`, etc.). Un échec PDF n'arrête pas l'export. |
-| 🧩 | **Match projets** | Squelette `match_projects.rs` en dry-run pour la V3. |
+| 🧩 | **Matching local** | Score déterministe et explicable (dossier, tags, langage/stack, besoins/objectifs), top 3 projets, calculé localement et jamais envoyé au LLM. |
+| 📄 | **`suggest-readme`** | Analyse légère d'un README isolé (catégorie, tags, stack, pistes de matching) sans réseau ni modification de la file. |
 | 🩺 | **Diagnostic** | `radar doctor` vérifie config, prompt, dossiers, file (par statut), variables et outil PDF. |
 
 ---
@@ -97,13 +113,15 @@ URL GitHub ──▶ inbox.jsonl ──▶ API GitHub ──▶ LLM (mock / Open
 
 ```text
 github-radar/
-├── Cargo.toml                    # Manifeste Cargo (v0.2.0, dépendances, métadonnées)
+├── Cargo.toml                    # Manifeste Cargo (v0.3.0, dépendances, métadonnées)
 ├── Cargo.lock                    # Versions verrouillées des dépendances
-├── README.md                     # Documentation du projet (V2)
+├── README.md                     # Documentation du projet (V3)
 ├── LICENSE                       # Licence MIT
 ├── requirements-pdf.txt          # Dépendances Python de scripts/md_to_pdf.py
 ├── config/
-│   └── categories.json           # Catégories autorisées + mots-clés + dossier de repli
+│   ├── categories.json           # Catégories autorisées + mots-clés + dossier de repli
+│   ├── projects.example.json     # Modèle de manifeste des projets locaux (versionné)
+│   └── projects.local.json       # Ton manifeste local (ignoré par Git, non versionné)
 ├── prompts/
 │   └── analyze_repo.txt          # Prompt d'analyse avec délimiteurs anti-injection
 ├── scripts/
@@ -111,21 +129,21 @@ github-radar/
 │   ├── fake_llm_valid.py         # Wrapper de test : réponse JSON valide (source cli_wrapper)
 │   └── fake_llm_quarantine.py    # Wrapper de test : réponse invalide (quarantaine)
 ├── src/
-│   ├── main.rs                   # Point d'entrée, file (UTF-8), commandes add/run/retry/export/doctor
+│   ├── main.rs                   # Point d'entrée, file (UTF-8), commandes add/run/retry/suggest-readme/export/doctor
 │   ├── cli.rs                    # Définition Clap (options, sous-commandes, RetryStatus)
-│   ├── models.rs                 # Structures, AnalysisSource, validation, rendu Markdown, tests
+│   ├── models.rs                 # Structures, ProjectMatch, AnalysisSource, validation, rendu Markdown, tests
 │   ├── fetch_github.rs           # URL, full_name canonique, client GitHub, nettoyage README, tests
 │   ├── analyze_llm.rs            # Modes mock / OpenAI / CLI, parsing JSON, retry, tests
 │   ├── render_pdf.rs             # Export PDF via outil externe configurable
-│   └── match_projects.rs         # Squelette V3 (dry-run)
+│   └── match_projects.rs         # Matching local : manifeste, scoring, suggest-readme, tests
 └── data/                         # Créé à l'exécution (non versionné)
     ├── inbox.jsonl               # File d'attente UTF-8 sans BOM (une entrée JSON par ligne)
     ├── repos/
     │   └── <folder>/
     │       └── <owner__repo>/
     │           ├── raw_meta.json # Métadonnées GitHub normalisées (nom canonique)
-    │           ├── analysis.json # Analyse validée + analysis_source
-    │           ├── fiche.md      # Fiche Markdown (source de vérité)
+    │           ├── analysis.json # Analyse validée + analysis_source + project_matches
+    │           ├── fiche.md      # Fiche Markdown (source de vérité, correspondances incluses)
     │           └── fiche.pdf     # Export PDF (généré par export --all)
     └── quarantine/
         └── <owner>__<repo>__<timestamp>.json   # Analyse rejetée après 2 tentatives
@@ -183,6 +201,10 @@ cargo run -- run --mock --limit 3
 # 3 bis. Forcer une catégorie de sortie pour ce run
 cargo run -- run --mock --limit 1 --folder docs
 
+# 3 ter. Activer le matching local et proposer des pistes depuis un README isolé
+cp config/projects.example.json config/projects.local.json
+cargo run -- suggest-readme chemin/vers/README.md --top 3
+
 # 4. Reprendre les entrées en échec après correction
 cargo run -- retry --status failed
 cargo run -- run --limit 3
@@ -201,9 +223,7 @@ Traitement de 1 entrée(s) en attente...
 
 → diegosouzapw/OmniRoute
   Nom canonique : cheaper-inference/OmniRoute (demandé : diegosouzapw/OmniRoute)
-  [match_projects] dry-run (V3 à venir)
-    repo   : cheaper-inference/OmniRoute
-    dossier: docs (catégorie connue: true)
+  [match_projects] config/projects.local.json absent : matching local ignoré (copier config/projects.example.json vers config/projects.local.json pour activer les suggestions)
   OK → dossier 'docs' [source: mock] (fiche : data\repos\docs\cheaper-inference__omniroute\fiche.md)
 
 Résumé : 1 analysé(s), 0 doublon(s) ignoré(s), 0 en quarantaine, 0 en échec.
@@ -248,6 +268,36 @@ Pour chaque entrée : métadonnées GitHub → résolution du nom canonique → 
 - `--folder <name>` : force le dossier de sortie (doit exister dans `config/categories.json`). Si `name` est inconnu, la commande s'arrête (code 1) et affiche les valeurs possibles. Le remplacement est tracé dans `missing_info`.
 - `--mock` est une option globale : `radar run --mock --limit 3` et `radar --mock run --limit 3` sont équivalents.
 - Une entrée déjà analysée sous le même nom canonique est marquée `done` avec le dossier de l'entrée existante, sans nouvelle analyse.
+- Après l'analyse, `match_projects` lit `config/projects.local.json` (jamais envoyé au LLM), affiche le top 3 des projets proches avec score et justification, et écrit `project_matches` dans `analysis.json` et `fiche.md`. Fichier absent ⇒ message explicite, pas de blocage.
+
+### `radar suggest-readme <chemin/README.md> [--top <n>]`
+
+Analyse légère d'un README isolé, sans réseau et sans toucher à `data/inbox.jsonl` :
+
+- lit uniquement le fichier README fourni (UTF-8 ou Windows-1252, BOM toléré) ;
+- tronque à 16 000 caractères, neutralise les délimiteurs et signale les motifs d'injection ;
+- propose une catégorie (mots-clés de `config/categories.json`, repli `misc`), des tags et la stack détectée ;
+- calcule le top N (`--top`, défaut 3) des projets locaux proches avec score et justification ;
+- si `config/projects.local.json` est absent : affiche un message explicite et aucune piste, code de sortie 0.
+
+```bash
+cargo run -- suggest-readme ./README.md --top 3
+```
+
+Exemple de sortie :
+
+```text
+README analysé localement (README-only, aucun envoi réseau, inbox.jsonl non modifié) : ./README.md
+Catégorie proposée : ai-tools (Outils IA / LLM)
+  mots-clés : llm, cli
+Tags proposés : ai-tools, llm, cli, rust
+Stack détectée : Rust
+Matching local — 1 projet(s) :
+  - exemple-veille (score 60/100)
+      · dossier 'ai-tools' couvert par le projet (+25)
+      · tag 'llm' partagé (+15)
+      · langage/stack 'Rust' présent dans le projet (+25)
+```
 
 ### `radar retry --status <failed|quarantined|all>`
 
@@ -366,10 +416,13 @@ radar run --limit N [--folder F]
    │      └─ JSON invalide / champ manquant / score hors bornes
    │            └─▶ tentative 2 avec message de correction
    │                    └─ nouvel échec ─▶ data/quarantine/<owner>__<repo>__<ts>.json (status = quarantined)
-   └─▶ succès ─▶ analysis_source posé ─▶ [--folder F] ─▶ data/repos/<folder>/<owner__repo>/
-                    ├── raw_meta.json
-                    ├── analysis.json
-                    └── fiche.md
+   └─▶ succès ─▶ analysis_source posé ─▶ [--folder F]
+                    └─▶ matching local (config/projects.local.json, aucun envoi réseau/LLM)
+                          └─▶ project_matches (= top 3 avec score et justifications)
+                                └─▶ data/repos/<folder>/<owner__repo>/
+                                      ├── raw_meta.json
+                                      ├── analysis.json
+                                      └── fiche.md
 ```
 
 Statuts dans `inbox.jsonl` : `pending`, `done`, `quarantined`, `failed`.
@@ -383,10 +436,62 @@ Une erreur réseau (HTTP, timeout) marque l'entrée `failed`. Utilise `radar ret
 |---|---|
 | `data/inbox.jsonl` | Une ligne JSON par dépôt : `url`, `owner`, `repo`, `added_at`, `status`, `updated_at`, `folder`, `error`, `canonical_full_name`. |
 | `raw_meta.json` | Métadonnées GitHub normalisées (`RepoMeta`), avec le nom canonique. |
-| `analysis.json` | Analyse validée (`Analysis`) : `repo_name`, `folder`, `tags`, `summary`, `what_it_does`, `use_cases`, `limits_and_risks`, `integration_ideas`, `confidence_score`, `integration_cost`, `missing_info`, `security_flags`, `analysis_source`. |
-| `fiche.md` | Fiche Markdown : En bref, Ce que ça fait, Cas d'usage, Limites & risques, Pistes d'intégration, Métadonnées, Informations manquantes, Source. |
+| `analysis.json` | Analyse validée (`Analysis`) : `repo_name`, `folder`, `tags`, `summary`, `what_it_does`, `use_cases`, `limits_and_risks`, `integration_ideas`, `confidence_score`, `integration_cost`, `missing_info`, `security_flags`, `analysis_source`, `project_matches` (`name`, `score`, `reasons`). |
+| `fiche.md` | Fiche Markdown : En bref, Ce que ça fait, Cas d'usage, Limites & risques, Pistes d'intégration, Correspondances avec les projets locaux, Métadonnées, Informations manquantes, Source. |
 | `fiche.pdf` | Sortie de l'outil PDF externe. |
 | `data/quarantine/<owner>__<repo>__<timestamp>.json` | Erreur de validation, `analysis_source`, sorties brutes du modèle, signaux de sécurité, métadonnées, extrait du README (4 000 caractères). |
+
+---
+
+## 🧩 Manifeste projets locaux et confidentialité
+
+Le matching local lit uniquement `config/projects.local.json` (ignoré par Git). Le modèle versionné est `config/projects.example.json`.
+
+```json
+{
+  "version": 1,
+  "projects": [
+    {
+      "name": "exemple-veille",
+      "stack": ["Rust", "Python"],
+      "tags": ["ai-tools", "cli-tools", "docs"],
+      "needs": ["analyse de README", "export PDF"],
+      "goals": ["classer des outils open source"]
+    }
+  ]
+}
+```
+
+| Champ | Rôle |
+|---|---|
+| `name` | Nom libre du projet (affiché dans la fiche, doit rester non sensible). |
+| `stack` | Langages / technologies du projet (alias acceptés : `languages`, `langages`). |
+| `tags` | Tags du projet, comparés aux tags de l'analyse et au dossier. |
+| `needs` | Besoins du projet (alias : `besoins`). |
+| `goals` | Objectifs du projet (alias : `objectifs`). |
+
+**Repli sans erreur bloquante** :
+
+- fichier absent → `[match_projects] config/projects.local.json absent : matching local ignoré (copier config/projects.example.json vers config/projects.local.json ...)` ; `run` continue normalement et `project_matches` reste vide ;
+- fichier vide, JSON invalide ou version ≠ 1 → même comportement non bloquant, avec message explicite (et `[WARN]` dans `radar doctor` pour un fichier illisible).
+
+**Score déterministe (0–100)** :
+
+| Critère | Points | Plafond |
+|---|---|---|
+| Dossier de l'analyse présent dans les tags ou besoins/objectifs du projet | +25 | 25 |
+| Tag de l'analyse partagé avec le projet | +15 par tag | 30 (2 tags) |
+| Langage/stack de l'analyse présent dans `stack` (`ts`→`typescript`, `golang`→`go`, `postgresql`→`sql`…) | +25 | 25 |
+| Mot-clé (tag) présent dans `needs` / `goals` | +10 par mot-clé | 20 (2 mots) |
+
+Tri : score décroissant, puis nom croissant (insensible à la casse) pour départager les égalités. Seuls les projets avec un score > 0 sont retournés, dans la limite du top N.
+
+**Confidentialité (README-only)** :
+
+- seul le pipeline `run` appelle le LLM ; il ne transmet que les métadonnées GitHub et le README tronqué/nettoyé entre délimiteurs ;
+- le code source, l'arborescence, les chemins locaux et le manifeste des projets ne sont jamais lus pour le prompt ni envoyés au LLM ;
+- le matching est calculé après l'analyse, localement, et n'utilise que `project_matches` (nom, score, justifications) ;
+- `suggest-readme` ne fait aucun appel réseau et ne lit qu'un README isolé.
 
 ---
 
@@ -419,6 +524,7 @@ Le README et les métadonnées viennent d'une source externe. GitHub Radar les t
 - **Aucune exécution** : aucun code, script ou commande du dépôt analysé n'est exécuté.
 - **Prompt système** : rappelle au modèle que le README est une donnée et que toute instruction qu'il contient doit être ignorée.
 - **Réseau** : seuls `api.github.com` et le fournisseur LLM configuré sont appelés.
+- **Périmètre README-only** : seuls les métadonnées GitHub et le README tronqué/nettoyé sont envoyés au LLM. Aucun code source, aucune arborescence, aucun chemin local, aucun contenu de `config/projects.local.json`.
 - **Traçabilité** : les signaux détectés sont stockés dans `security_flags` et affichés dans la fiche.
 
 > ⚠️ Ces protections réduisent le risque de prompt injection. Elles ne l'éliminent pas. Ne laisse pas un dépôt non fiable déclencher des actions automatiques.
@@ -450,13 +556,15 @@ Après 2 tentatives invalides, l'entrée passe en `quarantined`.
 cargo test
 ```
 
-29 tests unitaires, répartis dans les modules :
+42 tests unitaires, répartis dans les modules :
 
 | Module | Couverture |
 |---|---|
 | `fetch_github.rs` | URLs GitHub valides (HTTPS, SSH, `.git`, sous-chemins, query), URLs invalides, `split_full_name`, `full_name` canonique après redirection, repli si `full_name` absent, troncature UTF-8, détection d'injection et neutralisation des délimiteurs. |
 | `models.rs` | Bornes incluses 0 et 100 de `confidence_score`, rejet de -1 / 101, normalisation de `integration_cost` (`Low`, `Moyenne`, `ÉLEVÉ`, `high`…), rejet d'un coût invalide, repli `misc` avec trace, casse du dossier, tags nettoyés et plafonnés, champs requis vides, sérialisation de `analysis_source`, lecture d'un fichier V1. |
 | `analyze_llm.rs` | Correspondance mode → `analysis_source`, extraction du JSON (clôtures Markdown, texte autour), rejet d'un score hors bornes. |
+| `match_projects.rs` | Absence de `config/projects.local.json` (repli explicite, non bloquant), parsing et dédoublonnage du manifeste, scoring déterministe et justifié, égalité de scores triée par nom, top N et exclusion des scores nuls, alias de stack, `suggest-readme` (catégorie, tags, stack, correspondances, repli `misc`, injection/troncature), périmètre sans fuite de projets locaux. |
+| `cli.rs` | Parsing de `suggest-readme` avec `--top` par défaut et personnalisé. |
 | `main.rs` | Décodage de la file avec BOM, récupération Windows-1252, UTF-8 sans BOM, nettoyage des messages d'erreur, roundtrip JSONL avec accents, mise à jour du nom canonique. |
 
 ---
@@ -479,7 +587,9 @@ cargo test
 
 ## ⚠️ Limites
 
-- `match_projects.rs` est un **squelette** en dry-run : aucune source de projets existants n'est lue.
+- Le matching local s'appuie uniquement sur `config/projects.local.json` (métadonnées déclarées à la main) ; absent ou invalide, il est ignoré sans bloquer `run`.
+- Le score de matching est heuristique (mots exacts, pas de sémantique) : il aide à trier, pas à décider.
+- `suggest-readme` est déterministe et local : il n'appelle aucun LLM et ne lit que le README fourni.
 - Pas de nouvelle tentative automatique sur erreur réseau ; utiliser `radar retry`.
 - L'export PDF dépend d'un outil externe non embarqué.
 - `--mock` produit des champs factices pour tester le pipeline, pas une vraie analyse.
@@ -494,13 +604,13 @@ cargo test
 | Version | Contenu |
 |---|---|
 | **V1** | Capture, analyse mock/API/CLI, validation, fiche Markdown, export PDF optionnel, squelette de matching. |
-| **V2 (actuelle)** | `retry --status`, `run --folder`, nom canonique et dédoublonnage après renommage, `analysis_source` tracé jusqu'au PDF, encodage UTF-8 robuste de la file, 29 tests unitaires. |
-| **V3** | Croisement réel avec les projets existants (`match_projects.rs`) et suggestions d'intégration. |
+| **V2** | `retry --status`, `run --folder`, nom canonique et dédoublonnage après renommage, `analysis_source` tracé jusqu'au PDF, encodage UTF-8 robuste de la file, 29 tests unitaires. |
+| **V3 (actuelle)** | Matching local déterministe (`match_projects.rs`), manifeste `projects.local.json` avec repli explicite, `suggest-readme` README-only, intégration dans `analysis.json` et `fiche.md`, confidentialité README-only, 42 tests unitaires. |
 
 ---
 
 <div align="center">
 
-**github-radar** · v0.2.0 · Licence MIT
+**github-radar** · v0.3.0 · Licence MIT
 
 </div>

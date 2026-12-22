@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "name": "exemple-veille",
+      "stack": ["Rust", "Python"],
+      "tags": ["ai-tools", "cli-tools", "docs"],
+      "needs": ["analyse de README", "export PDF"],
+      "goals": ["classer des outils open source", "réduire la veille manuelle"]
+    },
+    {
+      "name": "exemple-web",
+      "stack": ["TypeScript", "Node.js"],
+      "tags": ["web", "infra"],
+      "needs": ["api", "observability"],
+      "goals": ["surveiller des outils self-hosted"]
+    }
+  ]
+}
