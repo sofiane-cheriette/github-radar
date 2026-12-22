@@ -36,7 +36,10 @@ pub fn program_available() -> (String, bool) {
 /// Ne panique jamais : retourne Err(String) en cas d'échec.
 pub fn export_pdf(markdown: &Path) -> Result<PathBuf, String> {
     if !markdown.is_file() {
-        return Err(format!("fichier Markdown introuvable : {}", markdown.display()));
+        return Err(format!(
+            "fichier Markdown introuvable : {}",
+            markdown.display()
+        ));
     }
     let output = markdown.with_extension("pdf");
     let template = pdf_command_template();
@@ -46,7 +49,8 @@ pub fn export_pdf(markdown: &Path) -> Result<PathBuf, String> {
         .replace("{input}", &input_q)
         .replace("{output}", &output_q);
 
-    let status = run_shell(&command).map_err(|e| format!("impossible de lancer l'outil PDF : {e}"))?;
+    let status =
+        run_shell(&command).map_err(|e| format!("impossible de lancer l'outil PDF : {e}"))?;
     if !status.success() {
         let _ = std::fs::remove_file(&output);
         let code = status

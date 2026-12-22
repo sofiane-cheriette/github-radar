@@ -50,7 +50,8 @@ fn default_misc() -> String {
 
 impl CategoriesConfig {
     pub fn load(path: &Path) -> Result<Self> {
-        let raw = fs::read_to_string(path).with_context(|| format!("lecture {}", path.display()))?;
+        let raw =
+            fs::read_to_string(path).with_context(|| format!("lecture {}", path.display()))?;
         let cfg: CategoriesConfig =
             serde_json::from_str(&raw).with_context(|| format!("parse JSON {}", path.display()))?;
         if cfg.categories.is_empty() {
@@ -103,7 +104,10 @@ impl CategoriesConfig {
             } else {
                 cat.keywords.join(", ")
             };
-            out.push_str(&format!("- {} : {} (mots-clés : {})\n", cat.id, cat.label, kw));
+            out.push_str(&format!(
+                "- {} : {} (mots-clés : {})\n",
+                cat.id, cat.label, kw
+            ));
         }
         out.push_str(&format!(
             "Repli obligatoire si aucune catégorie ne convient : {}\n",
@@ -531,7 +535,10 @@ mod tests {
             let mut a = valid_analysis();
             a.confidence_score = score;
             let err = validate_and_normalize(a, &cfg).expect_err("score hors bornes refusé");
-            assert!(err.contains("confidence_score"), "message inattendu : {err}");
+            assert!(
+                err.contains("confidence_score"),
+                "message inattendu : {err}"
+            );
         }
     }
 
@@ -556,7 +563,10 @@ mod tests {
         let mut a = valid_analysis();
         a.integration_cost = "gratuit".to_string();
         let err = validate_and_normalize(a, &cfg).expect_err("coût invalide refusé");
-        assert!(err.contains("integration_cost"), "message inattendu : {err}");
+        assert!(
+            err.contains("integration_cost"),
+            "message inattendu : {err}"
+        );
     }
 
     #[test]
@@ -629,7 +639,10 @@ mod tests {
 
     #[test]
     fn analysis_source_serializes_as_snake_case() {
-        assert_eq!(serde_json::to_string(&AnalysisSource::Mock).unwrap(), "\"mock\"");
+        assert_eq!(
+            serde_json::to_string(&AnalysisSource::Mock).unwrap(),
+            "\"mock\""
+        );
         assert_eq!(
             serde_json::to_string(&AnalysisSource::CliWrapper).unwrap(),
             "\"cli_wrapper\""

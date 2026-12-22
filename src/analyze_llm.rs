@@ -72,7 +72,9 @@ impl LlmMode {
     pub fn label(&self) -> String {
         match self {
             LlmMode::Mock => "mock (déterministe, hors ligne)".to_string(),
-            LlmMode::OpenAi { base_url, model, .. } => {
+            LlmMode::OpenAi {
+                base_url, model, ..
+            } => {
                 format!("API compatible OpenAI ({base_url}, modèle {model})")
             }
             LlmMode::Cli { command } => format!("commande externe ({command})"),
@@ -221,7 +223,11 @@ fn extract_json_object(raw: &str) -> Option<String> {
         .or_else(|| trimmed.strip_prefix("```JSON"))
         .or_else(|| trimmed.strip_prefix("```"))
         .unwrap_or(trimmed);
-    let trimmed = trimmed.trim_end().strip_suffix("```").unwrap_or(trimmed).trim();
+    let trimmed = trimmed
+        .trim_end()
+        .strip_suffix("```")
+        .unwrap_or(trimmed)
+        .trim();
 
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
         return Some(trimmed.to_string());
@@ -281,7 +287,8 @@ fn call_openai(base_url: &str, api_key: &str, model: &str, prompt: &str) -> Resu
         let excerpt: String = text.chars().take(500).collect();
         bail!("HTTP {status} du fournisseur LLM : {excerpt}");
     }
-    let value: Value = serde_json::from_str(&text).context("réponse du fournisseur LLM non JSON")?;
+    let value: Value =
+        serde_json::from_str(&text).context("réponse du fournisseur LLM non JSON")?;
     let content = value
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -378,7 +385,7 @@ fn mock_analysis(
                 !kw.is_empty() && hay.contains(&kw)
             })
             .count();
-        if hits > 0 && best.map_or(true, |(best_hits, _)| hits > best_hits) {
+        if hits > 0 && best.is_none_or(|(best_hits, _)| hits > best_hits) {
             best = Some((hits, index));
         }
     }
@@ -454,7 +461,10 @@ fn mock_analysis(
     }
 
     let use_cases = vec![
-        format!("Évaluer {} comme brique pour un projet existant.", meta.full_name),
+        format!(
+            "Évaluer {} comme brique pour un projet existant.",
+            meta.full_name
+        ),
         format!("Source GitHub classée dans « {folder} » ({label})."),
     ];
 

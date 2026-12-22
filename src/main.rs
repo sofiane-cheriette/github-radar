@@ -408,7 +408,9 @@ fn process_one(
 
     let meta = client
         .fetch_meta(&requested_owner, &requested_repo)
-        .with_context(|| format!("récupération des métadonnées de {requested_owner}/{requested_repo}"))?;
+        .with_context(|| {
+            format!("récupération des métadonnées de {requested_owner}/{requested_repo}")
+        })?;
 
     // Nom canonique : GitHub suit les redirections et renvoie le nom actuel.
     let canonical_full_name = meta.full_name.clone();
@@ -451,7 +453,14 @@ fn process_one(
         );
     }
 
-    match analyze_repo(mode, prompt_template, &meta, &readme_clean, &security_flags, cfg) {
+    match analyze_repo(
+        mode,
+        prompt_template,
+        &meta,
+        &readme_clean,
+        &security_flags,
+        cfg,
+    ) {
         Ok(mut analysis) => {
             if let Some(folder) = force_folder {
                 if analysis.folder != folder {
@@ -515,9 +524,11 @@ fn process_one(
 }
 
 fn repo_artifact_dir(folder: &str, owner: &str, repo: &str) -> PathBuf {
-    Path::new(REPOS_DIR)
-        .join(folder)
-        .join(format!("{}__{}", owner.to_lowercase(), repo.to_lowercase()))
+    Path::new(REPOS_DIR).join(folder).join(format!(
+        "{}__{}",
+        owner.to_lowercase(),
+        repo.to_lowercase()
+    ))
 }
 
 fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
@@ -624,9 +635,7 @@ fn cmd_doctor() -> Result<()> {
 
     match load_inbox() {
         Ok(items) => {
-            let count = |status: QueueStatus| {
-                items.iter().filter(|it| it.status == status).count()
-            };
+            let count = |status: QueueStatus| items.iter().filter(|it| it.status == status).count();
             let pending = count(QueueStatus::Pending);
             let done = count(QueueStatus::Done);
             let failed = count(QueueStatus::Failed);
@@ -653,7 +662,9 @@ fn cmd_doctor() -> Result<()> {
     {
         println!("[OK]   GITHUB_TOKEN défini (quota API plus élevé)");
     } else {
-        println!("[INFO] GITHUB_TOKEN non défini (quota API GitHub limité, 60 req/h non authentifiées)");
+        println!(
+            "[INFO] GITHUB_TOKEN non défini (quota API GitHub limité, 60 req/h non authentifiées)"
+        );
     }
 
     match LlmMode::from_env(false) {
@@ -747,13 +758,18 @@ mod tests {
             status: QueueStatus::Failed,
             updated_at: Some(now_iso()),
             folder: None,
-            error: Some(clean_error_message("quota API atteint — réessaie plus tard")),
+            error: Some(clean_error_message(
+                "quota API atteint — réessaie plus tard",
+            )),
             canonical_full_name: Some("owner/repo".to_string()),
         };
         let line = serde_json::to_string(&item).unwrap();
         let decoded = decode_inbox_bytes(line.as_bytes());
         let back: InboxItem = serde_json::from_str(&decoded).unwrap();
-        assert_eq!(back.error.as_deref(), Some("quota API atteint — réessaie plus tard"));
+        assert_eq!(
+            back.error.as_deref(),
+            Some("quota API atteint — réessaie plus tard")
+        );
         assert_eq!(back.status, QueueStatus::Failed);
         assert_eq!(back.dedup_key(), "owner/repo");
     }
@@ -775,6 +791,9 @@ mod tests {
         assert_eq!(item.owner, "NewOwner");
         assert_eq!(item.repo, "NewRepo");
         assert_eq!(item.url, "https://github.com/NewOwner/NewRepo");
-        assert_eq!(item.canonical_full_name.as_deref(), Some("NewOwner/NewRepo"));
+        assert_eq!(
+            item.canonical_full_name.as_deref(),
+            Some("NewOwner/NewRepo")
+        );
     }
 }

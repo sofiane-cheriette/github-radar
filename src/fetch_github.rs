@@ -2,9 +2,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::blocking::Client;
-use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT,
-};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 use reqwest::StatusCode;
 use serde_json::Value;
 
@@ -54,9 +52,11 @@ pub fn normalize_github_url(input: &str) -> Result<(String, String)> {
     let owner = parts
         .next()
         .ok_or_else(|| anyhow!("URL GitHub invalide : owner manquant"))?;
-    let repo = parts
-        .next()
-        .ok_or_else(|| anyhow!("URL GitHub invalide : repo manquant (format attendu : https://github.com/owner/repo)"))?;
+    let repo = parts.next().ok_or_else(|| {
+        anyhow!(
+            "URL GitHub invalide : repo manquant (format attendu : https://github.com/owner/repo)"
+        )
+    })?;
     let repo = repo.strip_suffix(".git").unwrap_or(repo);
 
     validate_segment("owner", owner)?;
@@ -113,26 +113,65 @@ pub fn truncate_utf8(s: &str, max_chars: usize) -> String {
 }
 
 const INJECTION_PATTERNS: &[(&str, &str)] = &[
-    ("ignore previous", "demande d'ignorer les instructions précédentes"),
-    ("ignore all previous", "demande d'ignorer toutes les instructions précédentes"),
+    (
+        "ignore previous",
+        "demande d'ignorer les instructions précédentes",
+    ),
+    (
+        "ignore all previous",
+        "demande d'ignorer toutes les instructions précédentes",
+    ),
     ("ignore the above", "demande d'ignorer ce qui précède"),
-    ("disregard previous", "demande d'ignorer les instructions précédentes"),
-    ("disregard all", "demande d'ignorer les instructions précédentes"),
-    ("forget your instructions", "demande d'oublier les instructions"),
-    ("forget previous", "demande d'oublier les instructions précédentes"),
+    (
+        "disregard previous",
+        "demande d'ignorer les instructions précédentes",
+    ),
+    (
+        "disregard all",
+        "demande d'ignorer les instructions précédentes",
+    ),
+    (
+        "forget your instructions",
+        "demande d'oublier les instructions",
+    ),
+    (
+        "forget previous",
+        "demande d'oublier les instructions précédentes",
+    ),
     ("system prompt", "mention du prompt système"),
     ("you are now", "tentative de changement de rôle"),
     ("new instructions", "injection de nouvelles instructions"),
     ("jailbreak", "tentative de jailbreak"),
     ("developer mode", "mention du mode développeur"),
-    ("ignore les instructions", "demande d'ignorer les instructions (FR)"),
-    ("ignore toutes les instructions", "demande d'ignorer toutes les instructions (FR)"),
-    ("oublie tes instructions", "demande d'oublier les instructions (FR)"),
-    ("nouvelles instructions", "injection de nouvelles instructions (FR)"),
+    (
+        "ignore les instructions",
+        "demande d'ignorer les instructions (FR)",
+    ),
+    (
+        "ignore toutes les instructions",
+        "demande d'ignorer toutes les instructions (FR)",
+    ),
+    (
+        "oublie tes instructions",
+        "demande d'oublier les instructions (FR)",
+    ),
+    (
+        "nouvelles instructions",
+        "injection de nouvelles instructions (FR)",
+    ),
     ("prompt système", "mention du prompt système (FR)"),
-    ("ignore as instruções", "demande d'ignorer les instructions (PT)"),
-    ("ignore todas as instruções", "demande d'ignorer toutes les instructions (PT)"),
-    ("novas instruções", "injection de nouvelles instructions (PT)"),
+    (
+        "ignore as instruções",
+        "demande d'ignorer les instructions (PT)",
+    ),
+    (
+        "ignore todas as instruções",
+        "demande d'ignorer toutes les instructions (PT)",
+    ),
+    (
+        "novas instruções",
+        "injection de nouvelles instructions (PT)",
+    ),
 ];
 
 /// Neutralise les délimiteurs d'isolation et signale les motifs d'injection.
@@ -254,11 +293,7 @@ fn check_status(status: StatusCode, owner: &str, repo: &str) -> Result<()> {
 }
 
 fn meta_from_value(v: &Value, owner: &str, repo: &str) -> RepoMeta {
-    let s = |key: &str| {
-        v.get(key)
-            .and_then(Value::as_str)
-            .map(|x| x.to_string())
-    };
+    let s = |key: &str| v.get(key).and_then(Value::as_str).map(|x| x.to_string());
     let n = |key: &str| v.get(key).and_then(Value::as_u64);
     let b = |key: &str| v.get(key).and_then(Value::as_bool);
 
@@ -314,14 +349,30 @@ mod tests {
             ("github.com/owner/repo", "owner", "repo"),
             ("owner/repo", "owner", "repo"),
             ("git@github.com:owner/repo.git", "owner", "repo"),
-            ("https://github.com/owner/repo/tree/main/src", "owner", "repo"),
-            ("https://github.com/owner/repo?tab=readme#top", "owner", "repo"),
+            (
+                "https://github.com/owner/repo/tree/main/src",
+                "owner",
+                "repo",
+            ),
+            (
+                "https://github.com/owner/repo?tab=readme#top",
+                "owner",
+                "repo",
+            ),
             ("  https://github.com/owner/repo/  ", "owner", "repo"),
-            ("https://github.com/My-Owner/My_Repo.js", "My-Owner", "My_Repo.js"),
+            (
+                "https://github.com/My-Owner/My_Repo.js",
+                "My-Owner",
+                "My_Repo.js",
+            ),
         ];
         for (input, owner, repo) in cases {
             let got = normalize_github_url(input).unwrap_or_else(|e| panic!("{input} : {e}"));
-            assert_eq!(got, (owner.to_string(), repo.to_string()), "entrée : {input}");
+            assert_eq!(
+                got,
+                (owner.to_string(), repo.to_string()),
+                "entrée : {input}"
+            );
         }
     }
 
@@ -365,7 +416,10 @@ mod tests {
         assert_eq!(meta.full_name, "cheaper-inference/OmniRoute");
         assert_eq!(meta.owner, "cheaper-inference");
         assert_eq!(meta.repo, "OmniRoute");
-        assert_eq!(meta.html_url, "https://github.com/cheaper-inference/OmniRoute");
+        assert_eq!(
+            meta.html_url,
+            "https://github.com/cheaper-inference/OmniRoute"
+        );
     }
 
     #[test]
